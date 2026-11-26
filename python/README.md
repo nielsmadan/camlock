@@ -1,10 +1,9 @@
 # Camlock for Python
 
 Camlock is a typed Python 3.11+ library for applications that use OpenRouter.
-Install the package from the repository root.
 
 ```sh
-python -m pip install ./python
+python -m pip install camlock
 ```
 
 ## Choose a connection
@@ -24,7 +23,7 @@ its current value for each operation. To offer interactive setup, call
 It shows where to get a regular OpenRouter key and asks for confirmation before
 it sends an environment key. A canceled setup returns `None`.
 
-For a dedicated key, install `python -m pip install './python[keyring]'` and
+For a dedicated key, install `python -m pip install 'camlock[keyring]'` and
 pass `key_store=KeyringStore("your-app-id")` to `Client`. The adapter supports
 macOS Keychain, Windows Credential Manager, Secret Service, and libsecret.
 You can also supply a host implementation of `KeyStore`. GUI hosts can use a
@@ -62,7 +61,7 @@ if client.status(settings).key_available:
     print(result.text)
 ```
 
-Tasks can use a model [size](../spec/README.md#model-selection) or a concrete ID
+Tasks can use a model [size](https://github.com/nielsmadan/camlock/blob/main/spec/README.md#model-selection) or a concrete ID
 such as `Task("label", {Provider.OPENROUTER: "openai/gpt-5.6-terra"})`.
 `Completion.model` is the model ID returned by OpenRouter. For structured output,
 pass an object JSON Schema to `complete(..., schema=schema)` and read the
@@ -78,5 +77,5 @@ rotating the key. `store_unavailable` indicates a credential store that the app
 cannot access. Exception messages omit keys, prompts, and raw provider responses.
 Completion prompts and schemas are sent to OpenRouter and the serving provider.
 
-See the [CLI example](examples/README.md) for an optional live walkthrough or
-the [shared contract](../spec/README.md) for the behavior verified offline.
+See the [CLI example](https://github.com/nielsmadan/camlock/blob/main/python/examples/README.md) for an optional live walkthrough or
+the [shared contract](https://github.com/nielsmadan/camlock/blob/main/spec/README.md) for the behavior verified offline.

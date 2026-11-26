@@ -1,0 +1,9 @@
+pre-commit:
+  commands:
+    check-static:
+      run: just check-static
+
+pre-push:
+  commands:
+    check:
+      run: just check

@@ -1,0 +1,40 @@
+{
+  "name": "Camlock for Python",
+  "branch": "main",
+  "initial_version": "0.1.0",
+  "sign": true,
+  "tag_prefix": "python-v",
+  "history_paths": ["python", "spec"],
+  "tools": ["git", "just", "uv", "uvx"],
+  "preflight": [
+    ["just", "check"],
+    ["just", "check-package"]
+  ],
+  "stages": [
+    {
+      "files": ["python/pyproject.toml", "python/uv.lock", "python/CHANGELOG.md"],
+      "commands": [
+        ["uv", "version", "{version}", "--no-sync", "--directory", "python"],
+        [
+          "uvx",
+          "git-cliff@2.13.1",
+          "--config",
+          "python/cliff.toml",
+          "--include-path",
+          "python/**",
+          "--include-path",
+          "spec/**",
+          "--tag",
+          "{tag}",
+          "-o",
+          "python/CHANGELOG.md"
+        ]
+      ],
+      "checks": [["just", "check-package"]],
+      "message": "chore: release Python {version}"
+    }
+  ],
+  "repository": "nielsmadan/camlock",
+  "workflow": "release-python.yml",
+  "success_message": "camlock on PyPI and a Python GitHub release"
+}

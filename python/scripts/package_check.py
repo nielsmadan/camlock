@@ -1,3 +1,4 @@
+import argparse
 import os
 import shutil
 import subprocess
@@ -14,7 +15,7 @@ def run(command: list[str], cwd: Path, env: dict[str, str]) -> None:
     subprocess.run(command, cwd=cwd, env=env, check=True, timeout=180)  # noqa: S603
 
 
-def check_package(work: Path, uv: str, env: dict[str, str]) -> None:
+def check_package(work: Path, uv: str, env: dict[str, str], dist: Path | None) -> None:
     consumer = work / "consumer"
     consumer.mkdir()
     shutil.copyfile(PACKAGE / "scripts/package_probe.py", consumer / "package_probe.py")
@@ -22,9 +23,10 @@ def check_package(work: Path, uv: str, env: dict[str, str]) -> None:
 
     uv_command = [uv, "--no-config", "--no-python-downloads"]
     build = [*uv_command, "build", "--keyring-provider", "disabled", "--python", sys.executable]
-    artifacts = work / "artifacts"
-    run([*build, "--wheel", "--out-dir", str(artifacts), str(PACKAGE)], consumer, env)
-    run([*build, "--sdist", "--out-dir", str(artifacts), str(PACKAGE)], consumer, env)
+    artifacts = dist or work / "artifacts"
+    if dist is None:
+        run([*build, "--wheel", "--out-dir", str(artifacts), str(PACKAGE)], consumer, env)
+        run([*build, "--sdist", "--out-dir", str(artifacts), str(PACKAGE)], consumer, env)
     (wheel,) = artifacts.glob("*.whl")
     (sdist,) = artifacts.glob("*.tar.gz")
 
@@ -73,6 +75,13 @@ def check_package(work: Path, uv: str, env: dict[str, str]) -> None:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Verify Camlock's wheel and sdist installs.")
+    parser.add_argument(
+        "--dist",
+        type=Path,
+        help="check this directory's wheel and sdist instead of building them",
+    )
+    dist = parser.parse_args().dist
     uv = shutil.which("uv")
     if uv is None:
         raise SystemExit("uv is required to verify Camlock packages.")
@@ -81,7 +90,7 @@ def main() -> None:
     cache = PACKAGE.parent / ".cache"
     cache.mkdir(exist_ok=True)
     with TemporaryDirectory(prefix="check-package-", dir=cache) as work:
-        check_package(Path(work), uv, env)
+        check_package(Path(work), uv, env, dist.resolve() if dist else None)
 
 
 if __name__ == "__main__":
