@@ -2,20 +2,23 @@
 
 ## Connection settings
 
-The host application owns the settings location and file format. Its
-`[camlock]` section contains a provider and a credential source. An absent
-section means the application has yet to choose a connection.
+The portable connection value is a mapping with two string fields. The host
+application chooses where to put this value in its config and uses its own
+parser and writer. An absent mapping means the application has yet to choose
+a connection.
 
-```toml
-[camlock]
-provider = "openrouter"
-credential_source = "environment"
+```json
+{
+  "provider": "openrouter",
+  "credential_source": "environment"
+}
 ```
 
 The credential source is either `environment` or `app_key`. The former selects
 the current value of `OPENROUTER_API_KEY`. The latter selects a dedicated key
-from the host application's credential store. The section contains only the
-two selector fields.
+from the host application's credential store. The mapping contains only the
+two selector fields. The host's other settings can surround it in the same
+config file.
 
 An explicit environment selection authorizes use of that variable. Interactive
 setup must confirm the source before sending an ambient key. Every operation

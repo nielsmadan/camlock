@@ -2,10 +2,11 @@ import getpass
 import json
 import os
 import runpy
+import subprocess
 import sys
-import tomllib
 import warnings
 from collections.abc import Callable, Sequence
+from decimal import Decimal
 from io import StringIO
 from pathlib import Path
 from types import ModuleType
@@ -32,6 +33,7 @@ _APP = Settings(Provider.OPENROUTER, CredentialSource.APP_KEY)
 _ENV_KEY = "synthetic-environment-key"
 _APP_KEY = "synthetic-new-app-key"
 _OLD_KEY = "synthetic-old-app-key"
+_HOST_CONFIG = {"ai": "codex", "ui": {"theme": "dark", "pinned": ["inbox", "archive"]}}
 
 
 class _ExampleMain(Protocol):
@@ -326,7 +328,8 @@ def test_example_reopens_config_and_runs_local_status_and_both_tasks(
 ) -> None:
     example = runpy.run_path(str(_EXAMPLE))
     main = cast(_ExampleMain, example["main"])
-    config = tmp_path / "example.toml"
+    config = tmp_path / "example.json"
+    config.write_text(json.dumps(_HOST_CONFIG), encoding="utf-8")
     argv = ["--config", str(config)]
     label = {"label": {"category": "billing", "reason": "Two charges"}}
     replies = iter(("Synthetic\t summary\r\nLine \x1b[2J\x9b1A", json.dumps(label)))
@@ -363,13 +366,16 @@ def test_example_reopens_config_and_runs_local_status_and_both_tasks(
             example["_TASKS"], key_store=store, environ=environment, http_client=transport
         )
         assert main([*argv, "status"], client=client) == 0
-        assert "Camlock is unconfigured." in capsys.readouterr().out
+        assert "The AI connection is unconfigured." in capsys.readouterr().out
         monkeypatch.setattr("sys.stdin", StringIO("openrouter\nyes\n"))
         assert main([*argv, "configure"], client=client) == 0
         output = capsys.readouterr().out
         assert f"Use {_ENV_NAME} and test the connection?" in output
         assert _ENV_KEY not in output
-        assert tomllib.loads(config.read_text()) == {"camlock": _ENV.to_mapping()}
+        assert json.loads(config.read_text()) == {
+            **_HOST_CONFIG,
+            "ai_connection": _ENV.to_mapping(),
+        }
 
         reopened = Client(
             example["_TASKS"], key_store=store, environ=environment, http_client=transport
@@ -402,12 +408,52 @@ def test_example_reopens_config_and_runs_local_status_and_both_tasks(
     assert store.writes == []
 
 
+def test_example_canceled_setup_keeps_existing_app_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = tmp_path / "example.json"
+    original = json.dumps({**_HOST_CONFIG, "ai_connection": _ENV.to_mapping()}, indent=4)
+    config.write_text(original, encoding="utf-8")
+    main = cast(_ExampleMain, runpy.run_path(str(_EXAMPLE))["main"])
+    monkeypatch.setattr("sys.stdin", StringIO("\n"))
+
+    with httpx.Client(transport=httpx.MockTransport(_no_request)) as transport:
+        client = Client(environ={_ENV_NAME: _ENV_KEY}, http_client=transport)
+        assert main(["--config", str(config), "configure"], client=client) == 1
+
+    assert config.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.parametrize("existing_connection", [False, True])
+def test_example_preserves_exact_host_values_and_replaces_a_malformed_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing_connection: bool
+) -> None:
+    config = tmp_path / "app.json"
+    fields = (
+        '{"ui": {"ai_connection": "keep }"}, "numbers": [0.123456789012345678901, 1e400, 1e-1000]'
+    )
+    connection = r', "\u0061i_connection": null' if existing_connection else ""
+    config.write_text(f"{fields}{connection}}}\n", encoding="utf-8")
+    main = cast(_ExampleMain, runpy.run_path(str(_EXAMPLE))["main"])
+    monkeypatch.setattr("sys.stdin", StringIO("openrouter\nyes\n"))
+
+    with httpx.Client(transport=httpx.MockTransport(lambda _: _accept())) as transport:
+        client = Client(environ={_ENV_NAME: _ENV_KEY}, http_client=transport)
+        assert main(["--config", str(config), "configure"], client=client) == 0
+
+    assert json.loads(config.read_text(encoding="utf-8"), parse_float=Decimal) == {
+        "ui": {"ai_connection": "keep }"},
+        "numbers": [Decimal("0.123456789012345678901"), Decimal("1e400"), Decimal("1e-1000")],
+        "ai_connection": _ENV.to_mapping(),
+    }
+
+
 @pytest.mark.parametrize(
     "initial,remote_status,expected_exit,expected_message",
     [
         (_APP, 401, 1, "key_rejected"),
         (_APP, 200, 0, "Connection configured."),
-        (_ENV, 200, 1, "Could not save the Camlock config file."),
+        (_ENV, 200, 1, "Could not save the app config file."),
     ],
 )
 def test_app_key_rotation_and_failed_source_switch_keep_existing_settings(
@@ -424,10 +470,8 @@ def test_app_key_rotation_and_failed_source_switch_keep_existing_settings(
 
     monkeypatch.setattr("camlock.configure_cli", configure)
     main = cast(_ExampleMain, runpy.run_path(str(_EXAMPLE))["main"])
-    config = tmp_path / "example.toml"
-    original = (
-        f'[camlock]\nprovider = "openrouter"\ncredential_source = "{initial.credential_source}"\n'
-    )
+    config = tmp_path / "example.json"
+    original = json.dumps({**_HOST_CONFIG, "ai_connection": initial.to_mapping()})
     config.write_text(original)
     store = _Store()
     replacements: list[Path] = []
@@ -436,7 +480,7 @@ def test_app_key_rotation_and_failed_source_switch_keep_existing_settings(
     def fail_replace(temp: Path, target: Path) -> Path:
         replacements.append(target)
         assert temp.parent == config.parent
-        assert tomllib.loads(temp.read_text()) == {"camlock": _APP.to_mapping()}
+        assert json.loads(temp.read_text()) == {**_HOST_CONFIG, "ai_connection": _APP.to_mapping()}
         raise OSError("Synthetic replacement failure")
 
     def send(request: httpx.Request) -> httpx.Response:
@@ -467,9 +511,12 @@ def test_app_key_rotation_and_failed_source_switch_keep_existing_settings(
 def test_example_switches_sources_through_config_symlink(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    config = tmp_path / "example.toml"
-    config.write_text('[camlock]\nprovider = "openrouter"\ncredential_source = "app_key"\n')
-    linked_config = tmp_path / "linked.toml"
+    config = tmp_path / "example.json"
+    config.write_text(json.dumps({**_HOST_CONFIG, "ai_connection": _APP.to_mapping()}))
+    if os.name == "posix":
+        config.chmod(0o640)
+    original_mode = config.stat().st_mode
+    linked_config = tmp_path / "linked.json"
     try:
         linked_config.symlink_to(config.name)
     except OSError:
@@ -483,7 +530,8 @@ def test_example_switches_sources_through_config_symlink(
         assert main(["--config", str(linked_config), "configure"], client=client) == 0
 
     assert linked_config.readlink() == Path(config.name)
-    assert tomllib.loads(config.read_text()) == {"camlock": _ENV.to_mapping()}
+    assert config.stat().st_mode == original_mode
+    assert json.loads(config.read_text()) == {**_HOST_CONFIG, "ai_connection": _ENV.to_mapping()}
 
 
 def test_example_rotation_rereads_selector_after_verification(
@@ -496,42 +544,110 @@ def test_example_rotation_rereads_selector_after_verification(
 
     monkeypatch.setattr("camlock.configure_cli", configure)
     main = cast(_ExampleMain, runpy.run_path(str(_EXAMPLE))["main"])
-    config = tmp_path / "example.toml"
-    config.write_text('[camlock]\nprovider = "openrouter"\ncredential_source = "app_key"\n')
+    config = tmp_path / "example.json"
+    config.write_text(json.dumps({**_HOST_CONFIG, "ai_connection": _APP.to_mapping()}))
     store = _Store()
+    latest_host_config = {**_HOST_CONFIG, "ui": {"theme": "light"}}
 
     def send(request: httpx.Request) -> httpx.Response:
         assert (request.method, request.url.path) == ("GET", "/api/v1/key")
         assert request.headers["Authorization"] == f"Bearer {_APP_KEY}"
-        config.write_text('[camlock]\nprovider = "openrouter"\ncredential_source = "environment"\n')
+        config.write_text(json.dumps({**latest_host_config, "ai_connection": _ENV.to_mapping()}))
         return _accept()
 
     with httpx.Client(transport=httpx.MockTransport(send)) as transport:
         client = Client(environ={}, key_store=store, http_client=transport)
         assert main(["--config", str(config), "configure"], client=client) == 0
 
-    assert tomllib.loads(config.read_text()) == {"camlock": _APP.to_mapping()}
+    assert json.loads(config.read_text()) == {
+        **latest_host_config,
+        "ai_connection": _APP.to_mapping(),
+    }
     assert store.writes == [(Provider.OPENROUTER, _APP_KEY)]
+
+
+def test_example_detects_another_config_write_while_preparing_the_save(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = tmp_path / "app.json"
+    config.write_text(json.dumps(_HOST_CONFIG), encoding="utf-8")
+    updated = json.dumps({**_HOST_CONFIG, "host_writer": "light theme"})
+    fsync = os.fsync
+
+    def update_host_config(fd: int) -> None:
+        fsync(fd)
+        config.write_text(updated, encoding="utf-8")
+
+    monkeypatch.setattr(os, "fsync", update_host_config)
+    main = cast(_ExampleMain, runpy.run_path(str(_EXAMPLE))["main"])
+    monkeypatch.setattr("sys.stdin", StringIO("openrouter\nyes\n"))
+
+    with httpx.Client(transport=httpx.MockTransport(lambda _: _accept())) as transport:
+        client = Client(environ={_ENV_NAME: _ENV_KEY}, http_client=transport)
+        assert main(["--config", str(config), "configure"], client=client) == 1
+
+    assert "The app config file changed during setup." in capsys.readouterr().err
+    assert config.read_text(encoding="utf-8") == updated
+    assert list(tmp_path.iterdir()) == [config]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Requires macOS file ACLs")
+@pytest.mark.parametrize(("right", "exit_code"), [("execute", 0), ("write", 1), ("delete", 1)])
+def test_example_retains_the_config_acl_on_macos(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, right: str, exit_code: int
+) -> None:
+    config = tmp_path / "app.json"
+    config.write_text(json.dumps(_HOST_CONFIG), encoding="utf-8")
+    rule = f"everyone deny {right}"
+    subprocess.run(  # noqa: S603
+        ["/bin/chmod", "+a", rule, str(config)], check=True, timeout=10
+    )
+    main = cast(_ExampleMain, runpy.run_path(str(_EXAMPLE))["main"])
+    monkeypatch.setattr("sys.stdin", StringIO("openrouter\nyes\n"))
+
+    with httpx.Client(transport=httpx.MockTransport(lambda _: _accept())) as transport:
+        client = Client(environ={_ENV_NAME: _ENV_KEY}, http_client=transport)
+        assert main(["--config", str(config), "configure"], client=client) == exit_code
+
+    acl = subprocess.run(  # noqa: S603
+        ["/bin/ls", "-le", str(config)], check=True, capture_output=True, text=True, timeout=10
+    ).stdout
+    assert rule in acl
+    expected = (
+        {**_HOST_CONFIG, "ai_connection": _ENV.to_mapping()} if exit_code == 0 else _HOST_CONFIG
+    )
+    assert json.loads(config.read_text(encoding="utf-8")) == expected
+    assert list(tmp_path.iterdir()) == [config]
 
 
 @pytest.mark.parametrize(
     "content,message",
     [
-        (None, "Could not read the Camlock config file."),
-        (b"\xff", "The Camlock config file is invalid UTF-8 TOML."),
-        (b"[camlock", "The Camlock config file is invalid UTF-8 TOML."),
+        (None, "Could not read the app config file."),
+        (b"\xff", "The app config file is invalid UTF-8 JSON."),
+        (b'{"ai_connection":', "The app config file is invalid UTF-8 JSON."),
+        (b'{"theme": NaN}', "The app config file is invalid UTF-8 JSON."),
         (
-            b"[camlock]\ncredential_source = " + b"[" * 1200 + b"]" * 1200,
-            "The Camlock config file is invalid UTF-8 TOML.",
+            b'{"ai_connection":' + b"[" * 1200 + b"]" * 1200 + b"}",
+            "The app config file is invalid UTF-8 JSON.",
         ),
-        (b"", "The Camlock config file must contain only a [camlock] table."),
-        (b"[camlock]\nprovider = 'openrouter'", "invalid_settings"),
+        (b"", "The app config file is invalid UTF-8 JSON."),
+        (b"[]", "The app config file must contain a JSON object."),
+        (
+            (
+                b'{"ai_connection":{"provider":"openrouter","credential_source":"app_key",'
+                b'"credential_source":"environment"}}'
+            ),
+            "The app config file contains duplicate JSON fields.",
+        ),
+        (b'{"ai_connection": null}', "The AI connection settings must be a JSON object."),
+        (b'{"ai_connection": {"provider": "openrouter"}}', "invalid_settings"),
     ],
 )
 def test_example_reports_unreadable_and_invalid_config(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], content: bytes | None, message: str
 ) -> None:
-    config = tmp_path / "example.toml"
+    config = tmp_path / "example.json"
     if content is None:
         config.mkdir()
     else:

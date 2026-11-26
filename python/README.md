@@ -8,20 +8,63 @@ python -m pip install camlock
 
 ## Choose a connection
 
-The host owns its config file. Save the connection selectors returned by
-`Settings.to_mapping()` in the `[camlock]` section if your app uses TOML.
+Camlock reads and writes a mapping containing `provider` and
+`credential_source`. Embed that mapping at a path that fits your app and
+use your existing config reader and writer.
+
+A JSON host could use `ai_connection`.
+
+```json
+{
+  "theme": "dark",
+  "ai_connection": {
+    "provider": "openrouter",
+    "credential_source": "environment"
+  }
+}
+```
+
+A TOML host could place the same fields at `models.connection`.
 
 ```toml
-[camlock]
+theme = "dark"
+
+[models.connection]
 provider = "openrouter"
 credential_source = "environment"
 ```
 
+Pass the chosen mapping to `Settings.from_mapping()`. With the JSON example,
+`app_config` is the object loaded by the host's reader. A missing
+`ai_connection` means setup is needed.
+
+```python
+from camlock import Settings
+
+settings = (
+    Settings.from_mapping(app_config["ai_connection"]) if "ai_connection" in app_config else None
+)
+```
+
+In the JSON example's setup command, `client` is the host's Camlock `Client`.
+Reload the app config after setup succeeds and save the updated mapping.
+Use your app's config reader and writer for `load_app_config()` and
+`save_app_config()`. If your app shares this file across writers, perform
+the read and update in its config transaction.
+
+```python
+from camlock import configure_cli
+
+selected = configure_cli(client)
+if selected is not None:
+    app_config = load_app_config()
+    save_app_config({**app_config, "ai_connection": selected.to_mapping()})
+```
+
 Saving `environment` opts into the current `OPENROUTER_API_KEY`. Camlock reads
-its current value for each operation. To offer interactive setup, call
-`configure_cli(client)` and persist its returned `Settings` when setup succeeds.
-It shows where to get a regular OpenRouter key and asks for confirmation before
-it sends an environment key. A canceled setup returns `None`.
+its current value for each operation. The interactive helper shows where to
+get a regular key and asks for confirmation before sending an environment
+key. A canceled setup returns `None`.
 
 For a dedicated key, install `python -m pip install 'camlock[keyring]'` and
 pass `key_store=KeyringStore("your-app-id")` to `Client`. The adapter supports
@@ -41,19 +84,15 @@ Windows credential lookup depend on the keyring 25.7 backend interface.
 
 With the environment selection above and `OPENROUTER_API_KEY` set in the host
 process, this example checks available credentials and sends one synthetic
-prompt. `status()` is local. `test_connection()` checks key acceptance at
-OpenRouter without running a completion.
+prompt using the `settings` loaded above. `status()` is local.
+`test_connection()` checks key acceptance at OpenRouter without running
+a completion.
 
 ```python
-import tomllib
-
-from camlock import Client, Message, ModelLevel, Settings, Task
-
-with open("app.toml", "rb") as config:
-    settings = Settings.from_mapping(tomllib.load(config)["camlock"])
+from camlock import Client, Message, ModelLevel, Task
 
 client = Client([Task("summary", ModelLevel.SMALL)])
-if client.status(settings).key_available:
+if settings is not None and client.status(settings).key_available:
     client.test_connection(settings)
     result = client.complete(
         settings, "summary", [Message("user", "Summarize: The gauge recorded 12 mm of rain.")]

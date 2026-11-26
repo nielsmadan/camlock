@@ -3,7 +3,6 @@ import os
 import runpy
 import subprocess
 import sys
-import tomllib
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext, redirect_stdout
 from functools import partial
@@ -41,6 +40,7 @@ KEY_URL = "https://openrouter.ai/api/v1/key"
 CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
 LABEL = {"label": {"category": "billing", "reason": "Duplicate charge"}}
 EXAMPLE = "example_cli.py"
+APP_CONFIG = {"ai": "codex", "appearance": {"theme": "dark"}}
 
 
 def check_install(*, with_keyring: bool) -> None:
@@ -73,8 +73,8 @@ def run_example(config: Path, *args: str, stdin: str = "") -> str:
 
 def check_settings(config: Path, source: CredentialSource) -> Settings:
     settings = Settings(Provider.OPENROUTER, source)
-    contents = tomllib.loads(config.read_text(encoding="utf-8"))
-    assert contents == {"camlock": settings.to_mapping()}
+    contents = json.loads(config.read_text(encoding="utf-8"))
+    assert contents == {**APP_CONFIG, "ai_connection": settings.to_mapping()}
     return settings
 
 
@@ -110,11 +110,17 @@ def check_example() -> None:
             },
         )
 
-    config = Path("example.toml")
+    config = Path("example.json")
     config.unlink(missing_ok=True)
     client_factory = partial(httpx.Client, transport=httpx.MockTransport(send))
     with patch.object(httpx, "Client", side_effect=client_factory):
-        assert "Camlock is unconfigured." in run_example(config, "status")
+        assert "The AI connection is unconfigured." in run_example(config, "status")
+        run_example(config, "configure", stdin="openrouter\nyes\n")
+        settings = Settings(Provider.OPENROUTER, CredentialSource.ENVIRONMENT)
+        assert json.loads(config.read_text(encoding="utf-8")) == {
+            "ai_connection": settings.to_mapping()
+        }
+        config.write_text(json.dumps(APP_CONFIG), encoding="utf-8")
         output = run_example(config, "configure", stdin="openrouter\nyes\n")
         assert "Use OPENROUTER_API_KEY and test the connection?" in output
         assert "OpenRouter accepted the API key. Connection configured." in output
@@ -128,7 +134,7 @@ def check_example() -> None:
         assert run_example(config, "complete", "summary").strip() == "Synthetic summary."
         assert json.loads(run_example(config, "complete", "label")) == LABEL
 
-    assert requests == [("GET", KEY_URL)] * 2 + [("POST", CHAT_URL)] * 2
+    assert requests == [("GET", KEY_URL)] * 3 + [("POST", CHAT_URL)] * 2
 
 
 def check_schema_worker() -> None:
@@ -167,7 +173,8 @@ def check_keyring() -> None:
         authorizations.append(request.headers["Authorization"])
         return httpx.Response(200, json={"data": {"is_management_key": False}})
 
-    config = Path("dedicated.toml")
+    config = Path("dedicated.json")
+    config.write_text(json.dumps(APP_CONFIG), encoding="utf-8")
     client_factory = partial(httpx.Client, transport=httpx.MockTransport(send))
     with (
         patch.object(httpx, "Client", side_effect=client_factory),
