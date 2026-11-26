@@ -1,0 +1,145 @@
+import os
+from collections.abc import Iterable, Mapping, Sequence
+from sys import float_info
+from typing import Any
+
+import httpx
+
+from . import _openrouter
+from ._schema import prepare_schema
+from .contracts import (
+    Completion,
+    ConnectionStatus,
+    CredentialSource,
+    KeyStore,
+    Message,
+    Settings,
+    Task,
+    build_task_registry,
+    providers,
+)
+from .errors import CamlockError, ErrorCode
+
+
+def _validate_settings(settings: object) -> None:
+    if not isinstance(settings, Settings):
+        raise CamlockError(ErrorCode.INVALID_SETTINGS)
+
+
+def _require_key(key: str | None) -> str:
+    if key is None or (isinstance(key, str) and not key.strip()):
+        raise CamlockError(ErrorCode.MISSING_KEY)
+    if not isinstance(key, str) or not key.isascii() or not key.isprintable() or " " in key:
+        raise CamlockError(ErrorCode.MALFORMED_KEY)
+    return key
+
+
+def _message_payload(messages: Sequence[Message]) -> list[dict[str, str]]:
+    if not isinstance(messages, Sequence) or not messages:
+        raise CamlockError(ErrorCode.INVALID_REQUEST)
+    snapshot = tuple(messages)
+    if any(
+        not isinstance(message, Message)
+        or message.role not in ("system", "user", "assistant")
+        or not isinstance(message.content, str)
+        for message in snapshot
+    ):
+        raise CamlockError(ErrorCode.INVALID_REQUEST)
+    return [{"role": message.role, "content": message.content} for message in snapshot]
+
+
+class Client:
+    def __init__(
+        self,
+        tasks: Iterable[Task] = (),
+        *,
+        key_store: KeyStore | None = None,
+        environ: Mapping[str, str] | None = None,
+        http_client: httpx.Client | None = None,
+    ) -> None:
+        self._tasks = build_task_registry(tasks)
+        self._key_store = key_store
+        self._environ = os.environ if environ is None else environ
+        self._http_client = http_client
+
+    @property
+    def can_save_keys(self) -> bool:
+        return self._key_store is not None
+
+    def status(self, settings: Settings | None) -> ConnectionStatus:
+        if settings is None:
+            return ConnectionStatus(None, False)
+        _validate_settings(settings)
+        key = self._selected_key(settings)
+        return ConnectionStatus(settings, isinstance(key, str) and bool(key.strip()))
+
+    def test_connection(self, settings: Settings, *, api_key: str | None = None) -> None:
+        _validate_settings(settings)
+        if api_key is not None and settings.credential_source is not CredentialSource.APP_KEY:
+            raise CamlockError(ErrorCode.INVALID_REQUEST)
+        key = _require_key(self._selected_key(settings) if api_key is None else api_key)
+        _openrouter.verify_key(self._http_client, key)
+
+    def configure(self, settings: Settings, *, api_key: str | None = None) -> Settings:
+        _validate_settings(settings)
+        if settings.credential_source is CredentialSource.ENVIRONMENT:
+            self.test_connection(settings, api_key=api_key)
+            return settings
+
+        store = self._require_store()
+        key = _require_key(api_key)
+        _openrouter.verify_key(self._http_client, key)
+        try:
+            store.set_key(settings.provider, key)
+        except Exception:  # noqa: BLE001, S110
+            pass
+        else:
+            return settings
+        raise CamlockError(ErrorCode.STORE_UNAVAILABLE)
+
+    def complete(
+        self,
+        settings: Settings,
+        task: str,
+        messages: Sequence[Message],
+        *,
+        schema: Mapping[str, Any] | None = None,
+        timeout: float = 60.0,
+    ) -> Completion:
+        _validate_settings(settings)
+        if not isinstance(task, str) or not task.strip():
+            raise CamlockError(ErrorCode.INVALID_TASK)
+        registered = self._tasks.get(task)
+        if registered is None:
+            raise CamlockError(ErrorCode.UNKNOWN_TASK)
+        if (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or not 0 < timeout <= float_info.max
+        ):
+            raise CamlockError(ErrorCode.INVALID_REQUEST)
+
+        model = registered.resolve_model(settings.provider)
+        payload = _message_payload(messages)
+        prepared = prepare_schema(schema) if schema is not None else None
+        key = _require_key(self._selected_key(settings))
+        return _openrouter.complete(self._http_client, key, model, payload, prepared, timeout)
+
+    def _require_store(self) -> KeyStore:
+        if self._key_store is None:
+            raise CamlockError(ErrorCode.STORE_UNAVAILABLE)
+        return self._key_store
+
+    def _selected_key(self, settings: Settings) -> str | None:
+        if settings.credential_source is CredentialSource.ENVIRONMENT:
+            return self._environ.get(providers()[0].env_var)
+
+        store = self._require_store()
+        try:
+            key = store.get_key(settings.provider)
+        except Exception:  # noqa: BLE001, S110
+            pass
+        else:
+            if key is None or isinstance(key, str):
+                return key
+        raise CamlockError(ErrorCode.STORE_UNAVAILABLE)

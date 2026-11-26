@@ -1,0 +1,80 @@
+# Camlock contract
+
+## Connection settings
+
+The host application owns the settings location and file format. Its
+`[camlock]` section contains a provider and a credential source. An absent
+section means the application has yet to choose a connection.
+
+```toml
+[camlock]
+provider = "openrouter"
+credential_source = "environment"
+```
+
+The credential source is either `environment` or `app_key`. The former selects
+the current value of `OPENROUTER_API_KEY`. The latter selects a dedicated key
+from the host application's credential store. The section contains only the
+two selector fields.
+
+An explicit environment selection authorizes use of that variable. Interactive
+setup must confirm the source before sending an ambient key. Every operation
+uses the selected source. Local status reports whether the selected key is
+present. A connection test sends `GET /api/v1/key` and succeeds only when
+OpenRouter accepts a regular API key. Camlock reports `malformed_key` before
+sending a credential with invalid characters. Dedicated key setup tests the
+candidate before writing it to the host's store. The host saves the selected
+settings.
+
+## Model selection
+
+Each task has a unique nonblank name and chooses one model policy. A size uses
+Camlock's default for the selected provider. A provider-to-model map sends the
+configured model ID verbatim. Camlock reserves the three size names for the
+size policy. Use a concrete model ID when a task depends on model identity.
+
+| Size | OpenRouter default |
+| --- | --- |
+| `small` | `openai/gpt-5.6-luna` |
+| `standard` | `openai/gpt-5.6-terra` |
+| `large` | `openai/gpt-5.6-sol` |
+
+## Completion
+
+Camlock sends one synchronous, non-streaming completion request with the task's
+model and the host's messages. `Completion.model` is the model reported by
+OpenRouter. The host decides which prompts and schemas can be sent to OpenRouter
+and the serving provider.
+
+For structured output the host supplies a compatible object JSON Schema.
+Camlock checks it before sending it with `strict: true` and requests routing
+that supports the parameters. Camlock parses completed JSON and validates it
+locally against the same schema. Use Draft 2020-12 throughout the schema and
+its referenced resources. An explicit dialect declaration is optional.
+References resolve within the submitted schema or the bundled Draft 2020-12
+resources.
+Numeric constraints use the exact decimal values in the JSON. `Completion.parsed`
+uses native Python JSON types, including `float` for decimals, and
+`Completion.text` retains the original text. Schemas with regular expressions
+have a separate three-second local validation deadline. The default OpenAI
+family requires closed objects and all properties marked as required at every
+object level. The host owns those constraints.
+
+A future ringleader adapter can make its existing enrichment, harvest, and
+label schemas strict-compatible by closing each object, including the objects
+inside label arrays. Circus can then use Camlock through ringleader, with its
+own setup UI calling the programmatic API.
+
+Failures expose a stable error code and, when available, the HTTP status.
+Errors omit credentials, prompt text, and raw provider responses.
+Key checks and completions accept response bodies up to 16 MiB with identity
+encoding.
+
+## Conformance fixtures
+
+[Contract fixtures](fixtures/contracts.json) contain supported settings,
+invalid settings with expected error codes, and representative model policies.
+The pinned model ID in the fixtures is synthetic.
+[OpenRouter fixtures](fixtures/openrouter.json) cover synthetic provider
+responses and their expected result or error. The source test suite reads these
+fixtures. The installed-package check exercises both artifacts independently.

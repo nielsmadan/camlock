@@ -1,0 +1,75 @@
+{
+  "key_checks": [
+    {"name": "regular_key", "status": 200, "body": {"data": {"is_management_key": false}}},
+    {"name": "management_key", "status": 200, "body": {"data": {"is_management_key": true}}, "error": "management_key"},
+    {"name": "missing_key_type", "status": 200, "body": {"data": {}}, "error": "invalid_response"},
+    {"name": "non_boolean_key_type", "status": 200, "body": {"data": {"is_management_key": 0}}, "error": "invalid_response"},
+    {"name": "legacy_key_type_only", "status": 200, "body": {"data": {"is_provisioning_key": false}}, "error": "invalid_response"},
+    {"name": "rejected_key", "status": 401, "body": {"error": {"code": 401, "message": "synthetic-sensitive-key"}}, "error": "key_rejected"},
+    {"name": "embedded_rejection", "status": 200, "body": {"data": {"is_management_key": false}, "error": {"code": 401, "message": "synthetic-sensitive-key"}}, "error": "key_rejected"}
+  ],
+  "http_errors": [
+    {"status": 400, "error": "invalid_request"},
+    {"status": 401, "error": "key_rejected"},
+    {"status": 402, "error": "credits_required"},
+    {"status": 403, "error": "forbidden"},
+    {"name": "403_content_policy", "status": 403, "body": {"error": {"code": 403, "message": "synthetic-sensitive-key", "metadata": {"error_type": "content_policy_violation"}}}, "error": "content_filtered"},
+    {"name": "403_refusal", "status": 403, "body": {"error": {"code": 403, "message": "synthetic-sensitive-key", "metadata": {"error_type": "refusal"}}}, "error": "content_filtered"},
+    {"name": "403_permission", "status": 403, "body": {"error": {"code": 403, "message": "synthetic-sensitive-key", "metadata": {"error_type": "permission_denied"}}}, "error": "forbidden"},
+    {"status": 422, "error": "invalid_request"},
+    {"status": 429, "error": "rate_limited"},
+    {"status": 503, "error": "provider_error"},
+    {"status": 504, "error": "timeout"}
+  ],
+  "embedded_errors": [
+    {"name": "top_level", "field": "top_level", "details": {"code": 402, "message": "synthetic-sensitive-key"}, "error": "credits_required"},
+    {"name": "first_choice", "field": "first_choice", "details": {"code": 502, "message": "synthetic-sensitive-key"}, "error": "provider_error"},
+    {"name": "later_choice", "field": "later_choice", "details": {"code": 429, "message": "synthetic-sensitive-key"}, "error": "rate_limited"},
+    {"name": "normalized_refusal", "field": "first_choice", "details": {"code": 400, "metadata": {"error_type": "refusal"}}, "error": "content_filtered"}
+  ],
+  "completion_choices": [
+    {"name": "partial", "choice": {"finish_reason": "length", "message": {"content": "A partial answer"}}, "error": "incomplete_response"},
+    {"name": "unfinished", "choice": {"finish_reason": null, "message": {"content": "A partial answer"}}, "error": "incomplete_response"},
+    {"name": "tool_requested", "choice": {"finish_reason": "tool_calls", "message": {"content": "A partial answer"}}, "error": "incomplete_response"},
+    {"name": "blank_text", "choice": {"finish_reason": "stop", "message": {"content": "  "}}, "error": "incomplete_response"},
+    {"name": "filtered", "choice": {"finish_reason": "content_filter", "message": {"content": "A partial answer"}}, "error": "content_filtered"},
+    {"name": "refusal", "choice": {"finish_reason": "stop", "message": {"content": null, "refusal": "synthetic refusal"}}, "error": "content_filtered"},
+    {"name": "provider_error_finish", "choice": {"finish_reason": "error", "message": {"content": "A partial answer"}}, "error": "provider_error"},
+    {"name": "invalid_content", "choice": {"finish_reason": "stop", "message": {"content": ["A paragraph"]}}, "error": "invalid_response"}
+  ],
+  "completion_responses": [
+    {"name": "missing_model", "status": 200, "body": {"choices": [{"finish_reason": "stop", "message": {"content": "Synthetic answer"}}]}, "error": "invalid_response"},
+    {"name": "blank_model", "status": 200, "body": {"model": " ", "choices": [{"finish_reason": "stop", "message": {"content": "Synthetic answer"}}]}, "error": "invalid_response"},
+    {"name": "non_string_model", "status": 200, "body": {"model": 3, "choices": [{"finish_reason": "stop", "message": {"content": "Synthetic answer"}}]}, "error": "invalid_response"},
+    {"name": "missing_choices", "status": 200, "body": {"model": "example/model"}, "error": "invalid_response"},
+    {"name": "empty_choices", "status": 200, "body": {"model": "example/model", "choices": []}, "error": "invalid_response"},
+    {"name": "non_list_choices", "status": 200, "body": {"model": "example/model", "choices": {"finish_reason": "stop", "message": {"content": "Synthetic answer"}}}, "error": "invalid_response"},
+    {"name": "malformed_later_choice", "status": 200, "body": {"model": "example/model", "choices": [{"finish_reason": "stop", "message": {"content": "Synthetic answer"}}, null]}, "error": "invalid_response"}
+  ],
+  "structured": {
+    "schema": {
+      "type": "object",
+      "properties": {"labels": {"type": "array", "items": {"$ref": "#/$defs/label"}}},
+      "required": ["labels"],
+      "additionalProperties": false,
+      "$defs": {
+        "label": {
+          "type": "object",
+          "properties": {"name": {"type": "string"}, "confidence": {"type": "number"}},
+          "required": ["name", "confidence"],
+          "additionalProperties": false
+        }
+      }
+    },
+    "valid_text": "{\"labels\":[{\"name\":\"draft\",\"confidence\":0.5}]}",
+    "expected": {"labels": [{"name": "draft", "confidence": 0.5}]},
+    "invalid_text": [
+      {"name": "missing_nested_field", "text": "{\"labels\":[{\"name\":\"draft\"}]}"},
+      {"name": "extra_nested_field", "text": "{\"labels\":[{\"name\":\"draft\",\"confidence\":0.5,\"extra\":true}]}"},
+      {"name": "incorrect_nested_type", "text": "{\"labels\":[{\"name\":\"draft\",\"confidence\":\"high\"}]}"},
+      {"name": "wrong_root_type", "text": "[]"},
+      {"name": "malformed_json", "text": "{\"labels\":["},
+      {"name": "non_json_number", "text": "{\"labels\":[{\"name\":\"draft\",\"confidence\":NaN}]}"}
+    ]
+  }
+}

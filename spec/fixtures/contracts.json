@@ -1,0 +1,63 @@
+{
+  "settings": {
+    "valid": [
+      {
+        "name": "environment",
+        "mapping": {"provider": "openrouter", "credential_source": "environment"}
+      },
+      {
+        "name": "dedicated_app_key",
+        "mapping": {"provider": "openrouter", "credential_source": "app_key"}
+      }
+    ],
+    "invalid": [
+      {
+        "name": "missing_provider",
+        "mapping": {"credential_source": "environment"},
+        "error": "invalid_settings"
+      },
+      {
+        "name": "missing_source",
+        "mapping": {"provider": "openrouter"},
+        "error": "invalid_settings"
+      },
+      {
+        "name": "unknown_provider",
+        "mapping": {"provider": "example", "credential_source": "app_key"},
+        "error": "invalid_settings"
+      },
+      {
+        "name": "unknown_source",
+        "mapping": {"provider": "openrouter", "credential_source": "automatic"},
+        "error": "invalid_settings"
+      },
+      {
+        "name": "non_string_source",
+        "mapping": {"provider": "openrouter", "credential_source": true},
+        "error": "invalid_settings"
+      },
+      {
+        "name": "extra_field",
+        "mapping": {
+          "provider": "openrouter",
+          "credential_source": "app_key",
+          "api_key": "synthetic-key"
+        },
+        "error": "invalid_settings"
+      }
+    ]
+  },
+  "level_models": [
+    {"provider": "openrouter", "level": "small", "expected": "openai/gpt-5.6-luna"},
+    {"provider": "openrouter", "level": "standard", "expected": "openai/gpt-5.6-terra"},
+    {"provider": "openrouter", "level": "large", "expected": "openai/gpt-5.6-sol"}
+  ],
+  "pinned_models": [
+    {
+      "name": "explicit_id_with_suffix",
+      "provider": "openrouter",
+      "models": {"openrouter": "example/model-v1:variant"},
+      "expected": "example/model-v1:variant"
+    }
+  ]
+}

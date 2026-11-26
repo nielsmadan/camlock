@@ -1,0 +1,306 @@
+import json
+import os
+import runpy
+import subprocess
+import sys
+import tomllib
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext, redirect_stdout
+from functools import partial
+from hashlib import sha256
+from importlib import import_module
+from importlib.metadata import distribution
+from importlib.util import find_spec
+from io import StringIO
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from typing import Any, assert_type
+from unittest.mock import patch
+
+import httpx
+
+import camlock
+from camlock import (
+    CamlockError,
+    Client,
+    ConnectionStatus,
+    CredentialSource,
+    ErrorCode,
+    KeyringStore,
+    KeyStore,
+    Message,
+    ModelLevel,
+    Provider,
+    Settings,
+    Task,
+)
+
+ENV_KEY = "synthetic-environment-key"
+APP_KEY = "synthetic-dedicated-key"
+KEY_URL = "https://openrouter.ai/api/v1/key"
+CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
+LABEL = {"label": {"category": "billing", "reason": "Duplicate charge"}}
+EXAMPLE = "example_cli.py"
+
+
+def check_install(*, with_keyring: bool) -> None:
+    installed = distribution("camlock")
+    module = Path(camlock.__file__).resolve()
+    assert module.is_relative_to(Path(sys.prefix).resolve())
+    installed_module = installed.locate_file("camlock/__init__.py")
+    assert isinstance(installed_module, Path) and module == installed_module.resolve()
+    assert module.with_name("py.typed").is_file()
+    assert any(
+        path.as_posix().endswith(".dist-info/licenses/LICENSE") for path in installed.files or ()
+    )
+    assert (find_spec("keyring") is not None) == with_keyring
+
+
+def run_example(config: Path, *args: str, stdin: str = "") -> str:
+    with (
+        redirect_stdout(StringIO()) as output,
+        patch.object(sys, "argv", [EXAMPLE, "--config", str(config), *args]),
+        patch.object(sys, "stdin", StringIO(stdin)),
+    ):
+        try:
+            runpy.run_path(EXAMPLE, run_name="__main__")
+        except SystemExit as exit:
+            assert exit.code == 0, output.getvalue()
+        else:
+            raise AssertionError("Example did not exit through its script entry point.")
+    return output.getvalue()
+
+
+def check_settings(config: Path, source: CredentialSource) -> Settings:
+    settings = Settings(Provider.OPENROUTER, source)
+    contents = tomllib.loads(config.read_text(encoding="utf-8"))
+    assert contents == {"camlock": settings.to_mapping()}
+    return settings
+
+
+def check_example() -> None:
+    requests: list[tuple[str, str]] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        requests.append((request.method, str(request.url)))
+        assert request.headers["Authorization"] == f"Bearer {ENV_KEY}"
+        if request.method == "GET":
+            assert str(request.url) == KEY_URL
+            return httpx.Response(200, json={"data": {"is_management_key": False}})
+        assert (request.method, str(request.url)) == ("POST", CHAT_URL)
+        payload = json.loads(request.content)
+        if payload["model"] == "openai/gpt-5.6-luna":
+            content = "Synthetic summary."
+        else:
+            assert payload["model"] == "openai/gpt-5.6-terra"
+            json_schema = payload["response_format"]["json_schema"]
+            assert json_schema["strict"] is True
+            schema = json_schema["schema"]
+            assert schema["required"] == ["label"]
+            assert schema["additionalProperties"] is False
+            label_schema = schema["properties"]["label"]
+            assert label_schema["required"] == ["category", "reason"]
+            assert label_schema["additionalProperties"] is False
+            content = json.dumps(LABEL)
+        return httpx.Response(
+            200,
+            json={
+                "model": payload["model"],
+                "choices": [{"finish_reason": "stop", "message": {"content": content}}],
+            },
+        )
+
+    config = Path("example.toml")
+    config.unlink(missing_ok=True)
+    client_factory = partial(httpx.Client, transport=httpx.MockTransport(send))
+    with patch.object(httpx, "Client", side_effect=client_factory):
+        assert "Camlock is unconfigured." in run_example(config, "status")
+        output = run_example(config, "configure", stdin="openrouter\nyes\n")
+        assert "Use OPENROUTER_API_KEY and test the connection?" in output
+        assert "OpenRouter accepted the API key. Connection configured." in output
+        check_settings(config, CredentialSource.ENVIRONMENT)
+        assert run_example(config, "status").splitlines() == [
+            "Provider openrouter",
+            "Credential source environment",
+            "API key available.",
+        ]
+        assert run_example(config, "test").strip() == "OpenRouter accepted the API key."
+        assert run_example(config, "complete", "summary").strip() == "Synthetic summary."
+        assert json.loads(run_example(config, "complete", "label")) == LABEL
+
+    assert requests == [("GET", KEY_URL)] * 2 + [("POST", CHAT_URL)] * 2
+
+
+def check_schema_worker() -> None:
+    schema = {"type": "object", "properties": {"label": {"pattern": "^[a-z]+$"}}}
+    result = {"label": "billing"}
+
+    def send(request: httpx.Request) -> httpx.Response:
+        assert (request.method, str(request.url)) == ("POST", CHAT_URL)
+        assert request.headers["Authorization"] == f"Bearer {ENV_KEY}"
+        return httpx.Response(
+            200,
+            json={
+                "model": "example/model",
+                "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(result)}}],
+            },
+        )
+
+    settings = Settings(Provider.OPENROUTER, CredentialSource.ENVIRONMENT)
+    with (
+        httpx.Client(transport=httpx.MockTransport(send)) as transport,
+        patch("camlock._schema.subprocess.run", wraps=subprocess.run) as run_worker,
+    ):
+        client = Client([Task("label", ModelLevel.SMALL)], http_client=transport)
+        assert (
+            client.complete(settings, "label", [Message("user", "Label")], schema=schema).parsed
+            == result
+        )
+        assert run_worker.call_count == 1
+
+
+def check_keyring() -> None:
+    authorizations: list[str] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        assert (request.method, str(request.url)) == ("GET", KEY_URL)
+        authorizations.append(request.headers["Authorization"])
+        return httpx.Response(200, json={"data": {"is_management_key": False}})
+
+    config = Path("dedicated.toml")
+    client_factory = partial(httpx.Client, transport=httpx.MockTransport(send))
+    with (
+        patch.object(httpx, "Client", side_effect=client_factory),
+        patch("camlock.cli._read_terminal_secret", return_value=APP_KEY) as read_secret,
+    ):
+        output = run_example(config, "configure", stdin="openrouter\nno\nyes\n")
+        assert "OpenRouter accepted the API key. Connection configured." in output
+        read_secret.assert_called_once_with("Dedicated app key (Enter to cancel): ")
+        settings = check_settings(config, CredentialSource.APP_KEY)
+        assert run_example(config, "status").splitlines() == [
+            "Provider openrouter",
+            "Credential source app_key",
+            "API key available.",
+        ]
+        assert run_example(config, "test").strip() == "OpenRouter accepted the API key."
+
+    assert authorizations == [f"Bearer {APP_KEY}"] * 2
+    store: KeyStore = KeyringStore("camlock-example")
+    assert store.get_key(Provider.OPENROUTER) == APP_KEY
+    assert assert_type(Client(key_store=store).status(settings), ConnectionStatus).key_available
+
+
+def check_windows_credential_slot() -> None:
+    class MissingCredential(Exception):
+        winerror = 1168
+        funcname = "CredRead"
+
+    app_id = "windows-synthetic-app"
+    target = f"camlock:{sha256(app_id.encode()).hexdigest()}"
+    alias = f"openrouter@{target}"
+    vault = {target: "synthetic-primary", alias: "synthetic-stale"}
+    reads: list[str] = []
+    writes: list[str] = []
+    authorizations: list[str] = []
+    failed_candidate = "synthetic-failed-rotation"
+    broken = False
+
+    def read(*, Type: int, TargetName: str) -> dict[str, str | bytes]:
+        assert Type == 1
+        reads.append(TargetName)
+        if TargetName not in vault:
+            raise MissingCredential
+        return {"UserName": "openrouter", "CredentialBlob": vault[TargetName].encode("utf-16")}
+
+    def write(credential: dict[str, Any], flags: int) -> None:
+        assert credential["Type"] == 1 and credential["UserName"] == "openrouter" and flags == 0
+        writes.append(credential["TargetName"])
+        if broken:
+            raise OSError("Synthetic write failure")
+        vault[credential["TargetName"]] = credential["CredentialBlob"]
+
+    def verify(request: httpx.Request) -> httpx.Response:
+        assert (request.method, str(request.url)) == ("GET", KEY_URL)
+        authorizations.append(request.headers["Authorization"])
+        return httpx.Response(200, json={"data": {"is_management_key": False}})
+
+    windows = import_module("keyring.backends.Windows")
+    keyring = import_module("keyring")
+    native = SimpleNamespace(
+        CredRead=read, CredWrite=write, CRED_TYPE_GENERIC=1, CRED_PERSIST_ENTERPRISE=3
+    )
+    with (
+        patch.object(windows, "win32cred", native, create=True),
+        patch.object(windows, "pywintypes", SimpleNamespace(error=MissingCredential), create=True),
+        patch.object(keyring, "get_keyring", return_value=windows.WinVaultKeyring()),
+        httpx.Client(transport=httpx.MockTransport(verify)) as transport,
+    ):
+        store = KeyringStore(app_id)
+        settings = Settings(Provider.OPENROUTER, CredentialSource.APP_KEY)
+        client = Client(key_store=store, http_client=transport)
+        assert store.get_key(Provider.OPENROUTER) == "synthetic-primary"
+        assert client.configure(settings, api_key=APP_KEY) == settings
+        assert vault == {target: APP_KEY, alias: "synthetic-stale"}
+        broken = True
+        try:
+            client.configure(settings, api_key=failed_candidate)
+        except CamlockError as error:
+            assert error.code is ErrorCode.STORE_UNAVAILABLE
+        else:
+            raise AssertionError("Expected a credential write failure.")
+        assert store.get_key(Provider.OPENROUTER) == APP_KEY
+        del vault[target]
+        assert client.status(settings) == ConnectionStatus(settings, False)
+        try:
+            client.test_connection(settings)
+        except CamlockError as missing:
+            assert missing.code is ErrorCode.MISSING_KEY
+        else:
+            raise AssertionError("Expected the selected credential to be missing.")
+
+    assert writes == [target, target]
+    assert reads == [target] * 4
+    assert authorizations == [f"Bearer {APP_KEY}", f"Bearer {failed_candidate}"]
+
+
+@contextmanager
+def fake_keyring() -> Iterator[None]:
+    module = ModuleType("keyring.backends.SecretService")
+    keyring = import_module("keyring")
+    passwords: dict[tuple[str, str], str] = {}
+
+    class Keyring:
+        def get_password(self, service: str, username: str) -> str | None:
+            return passwords.get((service, username))
+
+        def set_password(self, service: str, username: str, password: str) -> None:
+            passwords[service, username] = password
+
+    Keyring.__module__ = module.__name__
+    module.Keyring = Keyring  # type: ignore[attr-defined]
+
+    with (
+        patch.dict(sys.modules, {module.__name__: module}),
+        patch.object(keyring, "get_keyring", return_value=Keyring()),
+    ):
+        yield
+
+
+def main() -> None:
+    name = sys.argv[1]
+    with_keyring = name == "from-sdist"
+    check_install(with_keyring=with_keyring)
+    with (
+        patch.dict(os.environ, {"OPENROUTER_API_KEY": ENV_KEY}),
+        fake_keyring() if with_keyring else nullcontext(),
+    ):
+        check_example()
+        check_schema_worker()
+        if with_keyring:
+            check_keyring()
+            check_windows_credential_slot()
+    print(f"Installed package smoke passed: {name}")
+
+
+if __name__ == "__main__":
+    main()

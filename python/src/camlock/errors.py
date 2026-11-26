@@ -1,0 +1,68 @@
+from enum import StrEnum
+from types import MappingProxyType
+
+
+class ErrorCode(StrEnum):
+    INVALID_SETTINGS = "invalid_settings"
+    INVALID_TASK = "invalid_task"
+    UNKNOWN_TASK = "unknown_task"
+    INVALID_REQUEST = "invalid_request"
+    INVALID_SCHEMA = "invalid_schema"
+    VALIDATION_UNAVAILABLE = "validation_unavailable"
+    MISSING_KEY = "missing_key"
+    MALFORMED_KEY = "malformed_key"
+    KEY_REJECTED = "key_rejected"
+    MANAGEMENT_KEY = "management_key"
+    STORE_UNAVAILABLE = "store_unavailable"
+    CREDITS_REQUIRED = "credits_required"
+    RATE_LIMITED = "rate_limited"
+    FORBIDDEN = "forbidden"
+    NETWORK_ERROR = "network_error"
+    TIMEOUT = "timeout"
+    PROVIDER_ERROR = "provider_error"
+    INVALID_RESPONSE = "invalid_response"
+    INCOMPLETE_RESPONSE = "incomplete_response"
+    CONTENT_FILTERED = "content_filtered"
+    INVALID_STRUCTURED_OUTPUT = "invalid_structured_output"
+
+
+_MESSAGES = MappingProxyType(
+    {
+        ErrorCode.INVALID_SETTINGS: "Use a supported provider and credential_source in settings.",
+        ErrorCode.INVALID_TASK: "Tasks require unique nonblank names and a valid model policy.",
+        ErrorCode.UNKNOWN_TASK: "Choose a task registered with this Camlock client.",
+        ErrorCode.INVALID_REQUEST: "Camlock received an invalid request.",
+        ErrorCode.INVALID_SCHEMA: "Supply a valid object JSON Schema.",
+        ErrorCode.VALIDATION_UNAVAILABLE: "Camlock could not run structured output validation.",
+        ErrorCode.MISSING_KEY: "Set OPENROUTER_API_KEY or configure a dedicated app key.",
+        ErrorCode.MALFORMED_KEY: (
+            "Replace the selected key with a regular OpenRouter API key without whitespace."
+        ),
+        ErrorCode.KEY_REJECTED: "OpenRouter rejected the selected API key.",
+        ErrorCode.MANAGEMENT_KEY: "Use a regular OpenRouter API key for this operation.",
+        ErrorCode.STORE_UNAVAILABLE: "Camlock could not access the app credential store.",
+        ErrorCode.CREDITS_REQUIRED: "OpenRouter requires available credits for this request.",
+        ErrorCode.RATE_LIMITED: "OpenRouter rate limited the request.",
+        ErrorCode.FORBIDDEN: "OpenRouter denied permission for this request.",
+        ErrorCode.NETWORK_ERROR: "Camlock could not reach OpenRouter.",
+        ErrorCode.TIMEOUT: "The OpenRouter request or structured output validation timed out.",
+        ErrorCode.PROVIDER_ERROR: "OpenRouter could not complete the request.",
+        ErrorCode.INVALID_RESPONSE: "OpenRouter returned an invalid response.",
+        ErrorCode.INCOMPLETE_RESPONSE: "OpenRouter returned an incomplete completion.",
+        ErrorCode.CONTENT_FILTERED: "The provider filtered the response.",
+        ErrorCode.INVALID_STRUCTURED_OUTPUT: "The completion did not match the JSON Schema.",
+    }
+)
+
+
+class CamlockError(Exception):
+    code: ErrorCode
+    status_code: int | None
+
+    def __init__(self, code: ErrorCode, *, status_code: int | None = None) -> None:
+        super().__init__(_MESSAGES[code])
+        self.code = code
+        self.status_code = status_code
+
+    def __reduce__(self) -> tuple[type["CamlockError"], tuple[ErrorCode], dict[str, object]]:
+        return type(self), (self.code,), self.__dict__

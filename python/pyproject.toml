@@ -1,0 +1,68 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "camlock"
+version = "0.1.0"
+description = "Named model tasks and explicit OpenRouter connections for Python applications."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{name = "Niels Madan"}]
+classifiers = [
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3 :: Only",
+    "Typing :: Typed",
+]
+dependencies = [
+    "httpx>=0.28,<1",
+    "jsonschema>=4.23,<5",
+    "jsonschema-specifications>=2023.03.6",
+    "referencing>=0.35,<1",
+]
+
+[project.optional-dependencies]
+keyring = ["keyring~=25.7.0"]
+
+[project.urls]
+Repository = "https://github.com/nielsmadan/camlock"
+
+[dependency-groups]
+dev = [
+    "mypy>=1.16",
+    "pytest>=8.3",
+    "ruff>=0.11",
+    "types-jsonschema",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/camlock"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/LICENSE", "/README.md", "/pyproject.toml"]
+exclude = ["**/__pycache__"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+cache-dir = ".cache/ruff"
+
+[tool.ruff.lint]
+extend-select = ["B", "E", "I", "RUF", "S", "SIM", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S101"]
+"scripts/package_probe.py" = ["S101"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["src", "tests", "examples", "scripts"]
+cache_dir = ".cache/mypy"
+
+[tool.pytest.ini_options]
+addopts = "--strict-config --strict-markers"
+testpaths = ["tests"]
+cache_dir = ".cache/pytest"
