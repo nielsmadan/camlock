@@ -1,3 +1,4 @@
+import math
 from contextlib import nullcontext
 from types import MappingProxyType
 from typing import Any
@@ -5,7 +6,7 @@ from typing import Any
 import httpx
 
 from ._schema import PreparedSchema, read_json_object, structured_result
-from .contracts import Completion, Provider, ReasoningEffort
+from .contracts import Completion, Provider, ReasoningEffort, Usage
 from .errors import CamlockError, ErrorCode
 
 _API_URL = "https://openrouter.ai/api/v1"
@@ -178,6 +179,35 @@ def _completion_fields(result: dict[str, Any], status: int) -> tuple[str, str]:
     return model, text
 
 
+def _token_count(value: object) -> int | None:
+    return value if type(value) is int and value >= 0 else None
+
+
+def _cost(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        cost = float(value)
+    except OverflowError:
+        return None
+    return cost if math.isfinite(cost) and cost >= 0 else None
+
+
+def _usage(result: dict[str, Any]) -> Usage | None:
+    usage = result.get("usage")
+    if not isinstance(usage, dict):
+        return None
+    details = usage.get("completion_tokens_details")
+    return Usage(
+        prompt_tokens=_token_count(usage.get("prompt_tokens")),
+        completion_tokens=_token_count(usage.get("completion_tokens")),
+        reasoning_tokens=_token_count(
+            details.get("reasoning_tokens") if isinstance(details, dict) else None
+        ),
+        cost=_cost(usage.get("cost")),
+    )
+
+
 def complete(
     http_client: httpx.Client | None,
     api_key: str,
@@ -205,4 +235,4 @@ def complete(
     )
     actual_model, text = _completion_fields(result, status)
     parsed = structured_result(text, schema, status) if schema is not None else None
-    return Completion(Provider.OPENROUTER, actual_model, text, parsed)
+    return Completion(Provider.OPENROUTER, actual_model, text, parsed, _usage(result))

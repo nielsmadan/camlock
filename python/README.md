@@ -118,6 +118,11 @@ the answer together. A completion that reaches the cap raises
 not a positive integer, raises `invalid_request` before Camlock sends the
 request.
 
+`Completion.usage` holds the prompt, completion, and reasoning token counts and
+the cost in US dollars as reported by OpenRouter. Each field is `None` when the
+response omits it or reports an invalid value, and `usage` is `None` when the
+response has no usage object.
+
 Handle `CamlockError` by its stable `code` and optional HTTP `status_code`.
 For example, `missing_key` calls for checking the selected source,
 `malformed_key` calls for correcting its value, and `key_rejected` calls for

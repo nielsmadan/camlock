@@ -66,6 +66,17 @@
     {"name": "boolean_max_output_tokens", "options": {"max_output_tokens": true}, "error": "invalid_request"},
     {"name": "string_max_output_tokens", "options": {"max_output_tokens": "100"}, "error": "invalid_request"}
   ],
+  "usage": [
+    {"name": "full", "usage": {"prompt_tokens": 120, "completion_tokens": 48, "total_tokens": 168, "completion_tokens_details": {"reasoning_tokens": 32}, "cost": 0.00042}, "expected": {"prompt_tokens": 120, "completion_tokens": 48, "reasoning_tokens": 32, "cost": 0.00042}},
+    {"name": "integer_cost", "usage": {"prompt_tokens": 0, "completion_tokens": 1, "completion_tokens_details": {"reasoning_tokens": 0}, "cost": 0}, "expected": {"prompt_tokens": 0, "completion_tokens": 1, "reasoning_tokens": 0, "cost": 0.0}},
+    {"name": "partial", "usage": {"prompt_tokens": 120}, "expected": {"prompt_tokens": 120, "completion_tokens": null, "reasoning_tokens": null, "cost": null}},
+    {"name": "malformed_fields", "usage": {"prompt_tokens": "120", "completion_tokens": -1, "completion_tokens_details": [32], "cost": true}, "expected": {"prompt_tokens": null, "completion_tokens": null, "reasoning_tokens": null, "cost": null}},
+    {"name": "fractional_counts_and_negative_cost", "usage": {"prompt_tokens": 1.5, "completion_tokens": false, "completion_tokens_details": {"reasoning_tokens": "32"}, "cost": -0.1}, "expected": {"prompt_tokens": null, "completion_tokens": null, "reasoning_tokens": null, "cost": null}},
+    {"name": "overflowing_cost", "usage": {"prompt_tokens": 120, "cost": 10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000}, "expected": {"prompt_tokens": 120, "completion_tokens": null, "reasoning_tokens": null, "cost": null}},
+    {"name": "non_object", "usage": [120, 48], "expected": null},
+    {"name": "null", "usage": null, "expected": null},
+    {"name": "absent", "expected": null}
+  ],
   "structured": {
     "schema": {
       "type": "object",

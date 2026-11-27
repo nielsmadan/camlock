@@ -22,6 +22,7 @@ from camlock import (
     ReasoningEffort,
     Settings,
     Task,
+    Usage,
 )
 
 _FIXTURE = Path(__file__).resolve().parents[2] / "spec" / "fixtures" / "openrouter.json"
@@ -421,6 +422,22 @@ def test_reasoning_effort_accepts_the_enum() -> None:
         client.complete(_ENV, "summary", _MESSAGES, reasoning_effort=ReasoningEffort.XHIGH)
 
     assert [body["reasoning"] for body in sent] == [{"effort": "xhigh"}]
+
+
+@pytest.mark.parametrize("case", _CASES["usage"], ids=lambda case: case["name"])
+def test_completion_usage_is_read_leniently(case: dict[str, Any]) -> None:
+    body = _chat_body()
+    if "usage" in case:
+        body["usage"] = case["usage"]
+
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=body))
+    ) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        completion = client.complete(_ENV, "summary", _MESSAGES)
+
+    expected = case["expected"]
+    assert completion.usage == (None if expected is None else Usage(**expected))
 
 
 def test_borrowed_client_can_reject_a_buffered_success_status() -> None:

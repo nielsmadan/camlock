@@ -60,6 +60,11 @@ as `max_tokens`. The cap covers reasoning and visible output together. A
 completion that reaches it fails with `incomplete_response`. Any other cap
 value fails with `invalid_request` before Camlock sends the request.
 
+`Completion.usage` reports OpenRouter's `prompt_tokens`, `completion_tokens`,
+`completion_tokens_details.reasoning_tokens`, and `cost` in US dollars. A
+missing, negative, or wrongly typed field is reported as absent, and a response
+without a usage object has no usage. The usage shape never fails a completion.
+
 For structured output the host supplies a compatible object JSON Schema.
 Camlock checks it before sending it with `strict: true` and requests routing
 that supports the parameters. Camlock parses completed JSON and validates it
@@ -91,5 +96,5 @@ invalid settings with expected error codes, and representative model policies.
 The pinned model ID in the fixtures is synthetic.
 [OpenRouter fixtures](fixtures/openrouter.json) cover synthetic provider
 responses and their expected result or error, and request options with the
-payload fields they add. The source test suite reads these
+payload fields they add, and usage objects with the usage they report. The source test suite reads these
 fixtures. The installed-package check exercises both artifacts independently.

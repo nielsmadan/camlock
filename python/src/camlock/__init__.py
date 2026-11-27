@@ -12,6 +12,7 @@ from .contracts import (
     ReasoningEffort,
     Settings,
     Task,
+    Usage,
     providers,
 )
 from .errors import CamlockError, ErrorCode
@@ -33,6 +34,7 @@ __all__ = [
     "ReasoningEffort",
     "Settings",
     "Task",
+    "Usage",
     "configure_cli",
     "providers",
 ]

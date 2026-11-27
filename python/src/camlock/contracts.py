@@ -160,11 +160,20 @@ class Message:
 
 
 @dataclass(frozen=True, slots=True)
+class Usage:
+    prompt_tokens: int | None
+    completion_tokens: int | None
+    reasoning_tokens: int | None
+    cost: float | None
+
+
+@dataclass(frozen=True, slots=True)
 class Completion:
     provider: Provider
     model: str
     text: str
     parsed: dict[str, Any] | None
+    usage: Usage | None = None
 
 
 @dataclass(frozen=True, slots=True)
