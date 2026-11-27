@@ -85,6 +85,8 @@ inside label arrays. Circus can then use Camlock through ringleader, with its
 own setup UI calling the programmatic API.
 
 Failures expose a stable error code and, when available, the HTTP status.
+An HTTP error response with a `Retry-After` header holding a non-negative number
+of seconds also exposes that delay. Camlock ignores the HTTP-date form.
 Errors omit credentials, prompt text, and raw provider responses.
 Key checks and completions accept response bodies up to 16 MiB with identity
 encoding.
@@ -95,6 +97,7 @@ encoding.
 invalid settings with expected error codes, and representative model policies.
 The pinned model ID in the fixtures is synthetic.
 [OpenRouter fixtures](fixtures/openrouter.json) cover synthetic provider
-responses and their expected result or error, and request options with the
-payload fields they add, and usage objects with the usage they report. The source test suite reads these
+responses with their expected result, error, or retry delay; request options
+with the payload fields they add; and usage objects with the usage they
+report. The source test suite reads these
 fixtures. The installed-package check exercises both artifacts independently.

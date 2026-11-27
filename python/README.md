@@ -124,6 +124,8 @@ response omits it or reports an invalid value, and `usage` is `None` when the
 response has no usage object.
 
 Handle `CamlockError` by its stable `code` and optional HTTP `status_code`.
+`retry_after` holds the seconds from a numeric `Retry-After` header on an HTTP
+error response, such as a `rate_limited` one, and is `None` otherwise.
 For example, `missing_key` calls for checking the selected source,
 `malformed_key` calls for correcting its value, and `key_rejected` calls for
 rotating the key. `store_unavailable` indicates a credential store that the app

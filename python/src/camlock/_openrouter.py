@@ -1,4 +1,5 @@
 import math
+import re
 from contextlib import nullcontext
 from types import MappingProxyType
 from typing import Any
@@ -24,6 +25,7 @@ _STATUS_ERRORS = MappingProxyType(
         504: ErrorCode.TIMEOUT,
     }
 )
+_RETRY_AFTER = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 _PROVIDER_ERRORS = MappingProxyType(
     {
         "authentication": ErrorCode.KEY_REJECTED,
@@ -38,7 +40,15 @@ _PROVIDER_ERRORS = MappingProxyType(
 )
 
 
-def _provider_error(status: int, details: object) -> CamlockError:
+def _retry_after(response: httpx.Response) -> float | None:
+    value = response.headers.get("Retry-After")
+    if value is None or not _RETRY_AFTER.fullmatch(value.strip()):
+        return None
+    seconds = float(value)
+    return seconds if math.isfinite(seconds) else None
+
+
+def _provider_error(status: int, details: object, retry_after: float | None = None) -> CamlockError:
     code = _STATUS_ERRORS.get(status, ErrorCode.PROVIDER_ERROR)
     if isinstance(details, dict):
         numeric_code = details.get("code")
@@ -49,7 +59,7 @@ def _provider_error(status: int, details: object) -> CamlockError:
             error_type = metadata.get("error_type")
             if isinstance(error_type, str):
                 code = _PROVIDER_ERRORS.get(error_type, code)
-    return CamlockError(code, status_code=status)
+    return CamlockError(code, status_code=status, retry_after=retry_after)
 
 
 def _read_body(response: httpx.Response) -> bytearray | None:
@@ -123,7 +133,8 @@ def _request(
         raise CamlockError(error)
     details = result.get("error") if result is not None else None
     if client_rejected_response or not 200 <= status < 300 or details is not None:
-        raise _provider_error(status, details)
+        retry_after = None if 200 <= status < 300 or response is None else _retry_after(response)
+        raise _provider_error(status, details, retry_after)
     if result is None:
         raise CamlockError(error, status_code=status)
     return result, status

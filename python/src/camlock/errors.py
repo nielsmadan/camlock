@@ -58,11 +58,19 @@ _MESSAGES = MappingProxyType(
 class CamlockError(Exception):
     code: ErrorCode
     status_code: int | None
+    retry_after: float | None
 
-    def __init__(self, code: ErrorCode, *, status_code: int | None = None) -> None:
+    def __init__(
+        self,
+        code: ErrorCode,
+        *,
+        status_code: int | None = None,
+        retry_after: float | None = None,
+    ) -> None:
         super().__init__(_MESSAGES[code])
         self.code = code
         self.status_code = status_code
+        self.retry_after = retry_after
 
     def __reduce__(self) -> tuple[type["CamlockError"], tuple[ErrorCode], dict[str, object]]:
         return type(self), (self.code,), self.__dict__

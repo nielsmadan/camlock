@@ -18,7 +18,15 @@
     {"name": "403_permission", "status": 403, "body": {"error": {"code": 403, "message": "synthetic-sensitive-key", "metadata": {"error_type": "permission_denied"}}}, "error": "forbidden"},
     {"status": 422, "error": "invalid_request"},
     {"status": 429, "error": "rate_limited"},
+    {"name": "429_retry_after", "status": 429, "headers": {"Retry-After": "7"}, "error": "rate_limited", "retry_after": 7.0},
+    {"name": "429_decimal_retry_after", "status": 429, "headers": {"Retry-After": " 1.5 "}, "error": "rate_limited", "retry_after": 1.5},
+    {"name": "429_zero_retry_after", "status": 429, "headers": {"Retry-After": "0"}, "error": "rate_limited", "retry_after": 0.0},
+    {"name": "429_date_retry_after", "status": 429, "headers": {"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}, "error": "rate_limited"},
+    {"name": "429_negative_retry_after", "status": 429, "headers": {"Retry-After": "-1"}, "error": "rate_limited"},
+    {"name": "429_exponent_retry_after", "status": 429, "headers": {"Retry-After": "1e3"}, "error": "rate_limited"},
+    {"name": "429_overflowing_retry_after", "status": 429, "headers": {"Retry-After": "9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999"}, "error": "rate_limited"},
     {"status": 503, "error": "provider_error"},
+    {"name": "503_retry_after", "status": 503, "headers": {"Retry-After": "30"}, "error": "provider_error", "retry_after": 30.0},
     {"status": 504, "error": "timeout"}
   ],
   "embedded_errors": [

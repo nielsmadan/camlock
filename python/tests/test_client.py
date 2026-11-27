@@ -461,9 +461,10 @@ def test_borrowed_client_can_reject_a_buffered_success_status() -> None:
 )
 def test_http_errors_disclose_only_status(case: dict[str, Any]) -> None:
     def send(request: httpx.Request) -> httpx.Response:
+        headers = case.get("headers")
         if "body" in case:
-            return httpx.Response(case["status"], json=case["body"])
-        return httpx.Response(case["status"], text=_KEY)
+            return httpx.Response(case["status"], json=case["body"], headers=headers)
+        return httpx.Response(case["status"], text=_KEY, headers=headers)
 
     with httpx.Client(transport=httpx.MockTransport(send)) as transport:
         client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
@@ -471,6 +472,21 @@ def test_http_errors_disclose_only_status(case: dict[str, Any]) -> None:
             client.complete(_ENV, "summary", _MESSAGES)
 
     _safe_error(caught.value, ErrorCode(case["error"]), case["status"])
+    assert caught.value.retry_after == case.get("retry_after")
+
+
+def test_retry_after_is_ignored_on_a_successful_status() -> None:
+    body = {**_chat_body(), "error": {"code": 429, "message": _KEY}}
+    with httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, json=body, headers={"Retry-After": "7"})
+        )
+    ) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        with pytest.raises(CamlockError) as caught:
+            client.complete(_ENV, "summary", _MESSAGES)
+    _safe_error(caught.value, ErrorCode.RATE_LIMITED, 200)
+    assert caught.value.retry_after is None
 
 
 @pytest.mark.parametrize(
