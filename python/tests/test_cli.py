@@ -602,22 +602,27 @@ def test_example_retains_the_config_acl_on_macos(
     subprocess.run(  # noqa: S603
         ["/bin/chmod", "+a", rule, str(config)], check=True, timeout=10
     )
-    main = cast(_ExampleMain, runpy.run_path(str(_EXAMPLE))["main"])
-    monkeypatch.setattr("sys.stdin", StringIO("openrouter\nyes\n"))
+    try:
+        main = cast(_ExampleMain, runpy.run_path(str(_EXAMPLE))["main"])
+        monkeypatch.setattr("sys.stdin", StringIO("openrouter\nyes\n"))
 
-    with httpx.Client(transport=httpx.MockTransport(lambda _: _accept())) as transport:
-        client = Client(environ={_ENV_NAME: _ENV_KEY}, http_client=transport)
-        assert main(["--config", str(config), "configure"], client=client) == exit_code
+        with httpx.Client(transport=httpx.MockTransport(lambda _: _accept())) as transport:
+            client = Client(environ={_ENV_NAME: _ENV_KEY}, http_client=transport)
+            assert main(["--config", str(config), "configure"], client=client) == exit_code
 
-    acl = subprocess.run(  # noqa: S603
-        ["/bin/ls", "-le", str(config)], check=True, capture_output=True, text=True, timeout=10
-    ).stdout
-    assert rule in acl
-    expected = (
-        {**_HOST_CONFIG, "ai_connection": _ENV.to_mapping()} if exit_code == 0 else _HOST_CONFIG
-    )
-    assert json.loads(config.read_text(encoding="utf-8")) == expected
-    assert list(tmp_path.iterdir()) == [config]
+        acl = subprocess.run(  # noqa: S603
+            ["/bin/ls", "-le", str(config)], check=True, capture_output=True, text=True, timeout=10
+        ).stdout
+        assert rule in acl
+        expected = (
+            {**_HOST_CONFIG, "ai_connection": _ENV.to_mapping()} if exit_code == 0 else _HOST_CONFIG
+        )
+        assert json.loads(config.read_text(encoding="utf-8")) == expected
+        assert list(tmp_path.iterdir()) == [config]
+    finally:
+        # A "deny delete" ACL left behind makes the shared pytest temp root undeletable.
+        for path in tmp_path.iterdir():
+            subprocess.run(["/bin/chmod", "-N", str(path)], check=True, timeout=10)  # noqa: S603
 
 
 @pytest.mark.parametrize(
