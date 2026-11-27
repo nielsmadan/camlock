@@ -13,6 +13,7 @@ from .contracts import (
     CredentialSource,
     KeyStore,
     Message,
+    ReasoningEffort,
     Settings,
     Task,
     build_task_registry,
@@ -32,6 +33,17 @@ def _require_key(key: str | None) -> str:
     if not isinstance(key, str) or not key.isascii() or not key.isprintable() or " " in key:
         raise CamlockError(ErrorCode.MALFORMED_KEY)
     return key
+
+
+def _reasoning_effort(value: object) -> ReasoningEffort | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        try:
+            return ReasoningEffort(str.__str__(value))
+        except ValueError:
+            pass
+    raise CamlockError(ErrorCode.INVALID_REQUEST)
 
 
 def _message_payload(messages: Sequence[Message]) -> list[dict[str, str]]:
@@ -105,6 +117,7 @@ class Client:
         *,
         schema: Mapping[str, Any] | None = None,
         timeout: float = 60.0,
+        reasoning_effort: ReasoningEffort | str | None = None,
     ) -> Completion:
         _validate_settings(settings)
         if not isinstance(task, str) or not task.strip():
@@ -118,12 +131,15 @@ class Client:
             or not 0 < timeout <= float_info.max
         ):
             raise CamlockError(ErrorCode.INVALID_REQUEST)
+        effort = _reasoning_effort(reasoning_effort)
 
         model = registered.resolve_model(settings.provider)
         payload = _message_payload(messages)
         prepared = prepare_schema(schema) if schema is not None else None
         key = _require_key(self._selected_key(settings))
-        return _openrouter.complete(self._http_client, key, model, payload, prepared, timeout)
+        return _openrouter.complete(
+            self._http_client, key, model, payload, prepared, timeout, reasoning_effort=effort
+        )
 
     def _require_store(self) -> KeyStore:
         if self._key_store is None:

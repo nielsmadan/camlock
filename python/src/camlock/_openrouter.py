@@ -5,7 +5,7 @@ from typing import Any
 import httpx
 
 from ._schema import PreparedSchema, read_json_object, structured_result
-from .contracts import Completion, Provider
+from .contracts import Completion, Provider, ReasoningEffort
 from .errors import CamlockError, ErrorCode
 
 _API_URL = "https://openrouter.ai/api/v1"
@@ -185,8 +185,12 @@ def complete(
     messages: list[dict[str, str]],
     schema: PreparedSchema | None,
     timeout: float,
+    *,
+    reasoning_effort: ReasoningEffort | None = None,
 ) -> Completion:
     payload: dict[str, Any] = {"model": model, "messages": messages, "stream": False}
+    if reasoning_effort is not None:
+        payload["reasoning"] = {"effort": reasoning_effort.value}
     if schema is not None:
         payload["response_format"] = {
             "type": "json_schema",

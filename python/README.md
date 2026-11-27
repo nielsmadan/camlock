@@ -109,6 +109,10 @@ list every property in `required` and set `additionalProperties` to `false`
 for every object, including objects nested in arrays. Camlock forwards the
 schema as supplied. The CLI example includes a nested schema.
 
+Pass `reasoning_effort=ReasoningEffort.HIGH`, or its string value `"high"`, to
+`complete()` to set how much the model reasons. The levels run from `none`
+through `minimal`, `low`, `medium`, `high`, and `xhigh` to `max`.
+
 Handle `CamlockError` by its stable `code` and optional HTTP `status_code`.
 For example, `missing_key` calls for checking the selected source,
 `malformed_key` calls for correcting its value, and `key_rejected` calls for

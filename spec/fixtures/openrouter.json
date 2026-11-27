@@ -46,6 +46,16 @@
     {"name": "non_list_choices", "status": 200, "body": {"model": "example/model", "choices": {"finish_reason": "stop", "message": {"content": "Synthetic answer"}}}, "error": "invalid_response"},
     {"name": "malformed_later_choice", "status": 200, "body": {"model": "example/model", "choices": [{"finish_reason": "stop", "message": {"content": "Synthetic answer"}}, null]}, "error": "invalid_response"}
   ],
+  "request_options": [
+    {"name": "defaults", "options": {}, "payload": {}},
+    {"name": "reasoning_effort_null", "options": {"reasoning_effort": null}, "payload": {}},
+    {"name": "reasoning_effort_none", "options": {"reasoning_effort": "none"}, "payload": {"reasoning": {"effort": "none"}}},
+    {"name": "reasoning_effort_high", "options": {"reasoning_effort": "high"}, "payload": {"reasoning": {"effort": "high"}}},
+    {"name": "reasoning_effort_max", "options": {"reasoning_effort": "max"}, "payload": {"reasoning": {"effort": "max"}}},
+    {"name": "unknown_reasoning_effort", "options": {"reasoning_effort": "extreme"}, "error": "invalid_request"},
+    {"name": "uppercase_reasoning_effort", "options": {"reasoning_effort": "HIGH"}, "error": "invalid_request"},
+    {"name": "non_string_reasoning_effort", "options": {"reasoning_effort": 3}, "error": "invalid_request"}
+  ],
   "structured": {
     "schema": {
       "type": "object",

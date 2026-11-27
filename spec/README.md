@@ -49,6 +49,12 @@ model and the host's messages. `Completion.model` is the model reported by
 OpenRouter. The host decides which prompts and schemas can be sent to OpenRouter
 and the serving provider.
 
+A request can set a reasoning effort of `none`, `minimal`, `low`, `medium`,
+`high`, `xhigh`, or `max`. Camlock sends it as `reasoning.effort`. Models
+differ in the levels they accept: OpenRouter maps some missing levels to the
+nearest supported one, and some models reject them. Any
+other value fails with `invalid_request` before Camlock sends the request.
+
 For structured output the host supplies a compatible object JSON Schema.
 Camlock checks it before sending it with `strict: true` and requests routing
 that supports the parameters. Camlock parses completed JSON and validates it
@@ -79,5 +85,6 @@ encoding.
 invalid settings with expected error codes, and representative model policies.
 The pinned model ID in the fixtures is synthetic.
 [OpenRouter fixtures](fixtures/openrouter.json) cover synthetic provider
-responses and their expected result or error. The source test suite reads these
+responses and their expected result or error, and request options with the
+payload fields they add. The source test suite reads these
 fixtures. The installed-package check exercises both artifacts independently.

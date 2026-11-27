@@ -19,6 +19,7 @@ from camlock import (
     Message,
     ModelLevel,
     Provider,
+    ReasoningEffort,
     Settings,
     Task,
 )
@@ -374,6 +375,52 @@ def test_text_completion_uses_the_level_model_and_returns_the_reported_model() -
         completion = client.complete(_APP, "summary", _MESSAGES, timeout=3.5)
 
     assert completion == Completion(_PROVIDER, _ACTUAL, text, None)
+
+
+@pytest.mark.parametrize("case", _CASES["request_options"], ids=lambda case: case["name"])
+def test_request_options_extend_the_completion_payload(case: dict[str, Any]) -> None:
+    sent: list[dict[str, Any]] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json=_chat_body())
+
+    store = MemoryStore(_KEY)
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client(_TASKS, key_store=store, http_client=transport)
+        if "error" in case:
+            with pytest.raises(CamlockError) as caught:
+                client.complete(_APP, "summary", _MESSAGES, **case["options"])
+            _safe_error(caught.value, ErrorCode(case["error"]))
+            assert (sent, store.actions) == ([], [])
+            return
+        client.complete(_APP, "summary", _MESSAGES, **case["options"])
+
+    assert sent == [
+        {
+            "model": "openai/gpt-5.6-luna",
+            "stream": False,
+            "messages": [
+                {"role": "system", "content": "Keep it short."},
+                {"role": "user", "content": "Synthetic prompt"},
+            ],
+            **case["payload"],
+        }
+    ]
+
+
+def test_reasoning_effort_accepts_the_enum() -> None:
+    sent: list[dict[str, Any]] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json=_chat_body())
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        client.complete(_ENV, "summary", _MESSAGES, reasoning_effort=ReasoningEffort.XHIGH)
+
+    assert [body["reasoning"] for body in sent] == [{"effort": "xhigh"}]
 
 
 def test_borrowed_client_can_reject_a_buffered_success_status() -> None:
