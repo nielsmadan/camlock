@@ -187,10 +187,13 @@ def complete(
     timeout: float,
     *,
     reasoning_effort: ReasoningEffort | None = None,
+    max_tokens: int | None = None,
 ) -> Completion:
     payload: dict[str, Any] = {"model": model, "messages": messages, "stream": False}
     if reasoning_effort is not None:
         payload["reasoning"] = {"effort": reasoning_effort.value}
+    if max_tokens is not None:
+        payload["max_tokens"] = max_tokens
     if schema is not None:
         payload["response_format"] = {
             "type": "json_schema",

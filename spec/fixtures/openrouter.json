@@ -54,7 +54,17 @@
     {"name": "reasoning_effort_max", "options": {"reasoning_effort": "max"}, "payload": {"reasoning": {"effort": "max"}}},
     {"name": "unknown_reasoning_effort", "options": {"reasoning_effort": "extreme"}, "error": "invalid_request"},
     {"name": "uppercase_reasoning_effort", "options": {"reasoning_effort": "HIGH"}, "error": "invalid_request"},
-    {"name": "non_string_reasoning_effort", "options": {"reasoning_effort": 3}, "error": "invalid_request"}
+    {"name": "non_string_reasoning_effort", "options": {"reasoning_effort": 3}, "error": "invalid_request"},
+    {"name": "max_output_tokens", "options": {"max_output_tokens": 4096}, "payload": {"max_tokens": 4096}},
+    {"name": "max_output_tokens_one", "options": {"max_output_tokens": 1}, "payload": {"max_tokens": 1}},
+    {"name": "max_output_tokens_null", "options": {"max_output_tokens": null}, "payload": {}},
+    {"name": "effort_and_max_output_tokens", "options": {"reasoning_effort": "low", "max_output_tokens": 800}, "payload": {"reasoning": {"effort": "low"}, "max_tokens": 800}},
+    {"name": "zero_max_output_tokens", "options": {"max_output_tokens": 0}, "error": "invalid_request"},
+    {"name": "negative_max_output_tokens", "options": {"max_output_tokens": -1}, "error": "invalid_request"},
+    {"name": "fractional_max_output_tokens", "options": {"max_output_tokens": 1.5}, "error": "invalid_request"},
+    {"name": "integral_float_max_output_tokens", "options": {"max_output_tokens": 100.0}, "error": "invalid_request"},
+    {"name": "boolean_max_output_tokens", "options": {"max_output_tokens": true}, "error": "invalid_request"},
+    {"name": "string_max_output_tokens", "options": {"max_output_tokens": "100"}, "error": "invalid_request"}
   ],
   "structured": {
     "schema": {

@@ -55,6 +55,11 @@ differ in the levels they accept: OpenRouter maps some missing levels to the
 nearest supported one, and some models reject them. Any
 other value fails with `invalid_request` before Camlock sends the request.
 
+A request can also cap its output with a positive integer, which Camlock sends
+as `max_tokens`. The cap covers reasoning and visible output together. A
+completion that reaches it fails with `incomplete_response`. Any other cap
+value fails with `invalid_request` before Camlock sends the request.
+
 For structured output the host supplies a compatible object JSON Schema.
 Camlock checks it before sending it with `strict: true` and requests routing
 that supports the parameters. Camlock parses completed JSON and validates it

@@ -46,6 +46,14 @@ def _reasoning_effort(value: object) -> ReasoningEffort | None:
     raise CamlockError(ErrorCode.INVALID_REQUEST)
 
 
+def _max_output_tokens(value: object) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise CamlockError(ErrorCode.INVALID_REQUEST)
+    return int(value)
+
+
 def _message_payload(messages: Sequence[Message]) -> list[dict[str, str]]:
     if not isinstance(messages, Sequence) or not messages:
         raise CamlockError(ErrorCode.INVALID_REQUEST)
@@ -118,6 +126,7 @@ class Client:
         schema: Mapping[str, Any] | None = None,
         timeout: float = 60.0,
         reasoning_effort: ReasoningEffort | str | None = None,
+        max_output_tokens: int | None = None,
     ) -> Completion:
         _validate_settings(settings)
         if not isinstance(task, str) or not task.strip():
@@ -132,13 +141,21 @@ class Client:
         ):
             raise CamlockError(ErrorCode.INVALID_REQUEST)
         effort = _reasoning_effort(reasoning_effort)
+        max_tokens = _max_output_tokens(max_output_tokens)
 
         model = registered.resolve_model(settings.provider)
         payload = _message_payload(messages)
         prepared = prepare_schema(schema) if schema is not None else None
         key = _require_key(self._selected_key(settings))
         return _openrouter.complete(
-            self._http_client, key, model, payload, prepared, timeout, reasoning_effort=effort
+            self._http_client,
+            key,
+            model,
+            payload,
+            prepared,
+            timeout,
+            reasoning_effort=effort,
+            max_tokens=max_tokens,
         )
 
     def _require_store(self) -> KeyStore:

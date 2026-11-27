@@ -112,6 +112,11 @@ schema as supplied. The CLI example includes a nested schema.
 Pass `reasoning_effort=ReasoningEffort.HIGH`, or its string value `"high"`, to
 `complete()` to set how much the model reasons. The levels run from `none`
 through `minimal`, `low`, `medium`, `high`, and `xhigh` to `max`.
+Pass `max_output_tokens` to cap the tokens the model spends on reasoning and
+the answer together. A completion that reaches the cap raises
+`incomplete_response`. Any other `reasoning_effort` value, or a cap that is
+not a positive integer, raises `invalid_request` before Camlock sends the
+request.
 
 Handle `CamlockError` by its stable `code` and optional HTTP `status_code`.
 For example, `missing_key` calls for checking the selected source,
