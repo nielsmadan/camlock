@@ -633,7 +633,8 @@ def test_example_retains_the_config_acl_on_macos(
         (b'{"ai_connection":', "The app config file is invalid UTF-8 JSON."),
         (b'{"theme": NaN}', "The app config file is invalid UTF-8 JSON."),
         (
-            b'{"ai_connection":' + b"[" * 1200 + b"]" * 1200 + b"}",
+            # Must exceed the C stack, which bounds JSON nesting on Python 3.14+.
+            b'{"ai_connection":' + b"[" * 1_000_000 + b"]" * 1_000_000 + b"}",
             "The app config file is invalid UTF-8 JSON.",
         ),
         (b"", "The app config file is invalid UTF-8 JSON."),
