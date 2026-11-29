@@ -68,8 +68,9 @@ without a usage object has no usage. The usage shape never fails a completion.
 For structured output the host supplies a compatible object JSON Schema.
 Camlock checks it before sending it with `strict: true` and requests routing
 that supports the parameters. Camlock parses completed JSON and validates it
-locally against the same schema. Use Draft 2020-12 throughout the schema and
-its referenced resources. An explicit dialect declaration is optional.
+locally against the same schema. Duplicate object keys at any depth raise
+`invalid_structured_output`. Use Draft 2020-12 throughout the schema and its
+referenced resources. An explicit dialect declaration is optional.
 References resolve within the submitted schema or the bundled Draft 2020-12
 resources.
 Numeric constraints use the exact decimal values in the JSON. `Completion.parsed`
@@ -84,20 +85,45 @@ label schemas strict-compatible by closing each object, including the objects
 inside label arrays. Circus can then use Camlock through ringleader, with its
 own setup UI calling the programmatic API.
 
+## Decisions
+
+Camlock sends text state and one or more named binary questions to
+`POST /api/alpha/decisions`. The selected credential and task model are resolved
+the same way as for a completion. Register a concrete Decisions model ID in the
+task's provider-to-model map. [OpenRouter Decisions API](https://openrouter.ai/docs/guides/features/decisions)
+
+The question keys contain 1 to 64 ASCII letters, digits, underscores, or
+hyphens. Each value is a nonblank instruction string. Camlock sends those
+questions as `noul` and returns `Decision.answers` as a read-only mapping from
+the original keys to probabilities of true in the inclusive range [0, 1].
+Camlock raises `content_filtered` for a refusal and `invalid_response` for
+missing, unexpected, or malformed answers. `Decision.model` is the model
+reported by OpenRouter.
+
+`Decision.usage` maps `input_tokens` and `output_tokens` to Camlock's
+`prompt_tokens` and `completion_tokens`, and reports OpenRouter's `cost`.
+Usage fields follow the same rules as completions. The default timeout is 10
+seconds for each of the connect, read, write, and connection pool operations.
+
+## Request failures
+
 Failures expose a stable error code and, when available, the HTTP status.
+Duplicate object keys at any depth in a successful provider response cause
+`invalid_response`. If an HTTP error body has duplicate keys, Camlock derives
+the error code from the HTTP status.
 An HTTP error response with a `Retry-After` header holding a non-negative number
 of seconds also exposes that delay. Camlock ignores the HTTP-date form.
-Errors omit credentials, prompt text, and raw provider responses.
-Key checks and completions accept response bodies up to 16 MiB with identity
-encoding.
+Errors omit credentials, request text, and raw provider responses.
+Key checks, completions, and decisions accept response bodies up to 16 MiB
+with identity encoding.
 
 ## Conformance fixtures
 
 [Contract fixtures](fixtures/contracts.json) contain supported settings,
 invalid settings with expected error codes, and representative model policies.
 The pinned model ID in the fixtures is synthetic.
-[OpenRouter fixtures](fixtures/openrouter.json) cover synthetic provider
-responses with their expected result, error, or retry delay; request options
-with the payload fields they add; and usage objects with the usage they
-report. The source test suite reads these
-fixtures. The installed-package check exercises both artifacts independently.
+The OpenRouter fixtures pair synthetic provider responses with expected
+results, errors, or retry delays. They cover completion request options,
+usage objects, and binary decision answers. The source test suite reads
+these fixtures. The installed-package check exercises both artifacts
+independently. [OpenRouter fixtures](fixtures/openrouter.json)

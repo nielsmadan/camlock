@@ -24,6 +24,7 @@ from camlock import (
     Client,
     ConnectionStatus,
     CredentialSource,
+    Decision,
     ErrorCode,
     KeyringStore,
     KeyStore,
@@ -32,12 +33,14 @@ from camlock import (
     Provider,
     Settings,
     Task,
+    Usage,
 )
 
 ENV_KEY = "synthetic-environment-key"
 APP_KEY = "synthetic-dedicated-key"
 KEY_URL = "https://openrouter.ai/api/v1/key"
 CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
+DECISIONS_URL = "https://openrouter.ai/api/alpha/decisions"
 LABEL = {"label": {"category": "billing", "reason": "Duplicate charge"}}
 EXAMPLE = "example_cli.py"
 APP_CONFIG = {"ai": "codex", "appearance": {"theme": "dark"}}
@@ -50,6 +53,7 @@ def check_install(*, with_keyring: bool) -> None:
     installed_module = installed.locate_file("camlock/__init__.py")
     assert isinstance(installed_module, Path) and module == installed_module.resolve()
     assert module.with_name("py.typed").is_file()
+    assert assert_type(camlock.REJECTS_DUPLICATE_JSON_KEYS, bool) is True
     assert any(
         path.as_posix().endswith(".dist-info/licenses/LICENSE") for path in installed.files or ()
     )
@@ -135,6 +139,42 @@ def check_example() -> None:
         assert json.loads(run_example(config, "complete", "label")) == LABEL
 
     assert requests == [("GET", KEY_URL)] * 3 + [("POST", CHAT_URL)] * 2
+
+
+def check_decision() -> None:
+    model = "example/decision-model"
+    state = "The invoice is past due."
+    instructions = "Is the invoice overdue?"
+
+    def send(request: httpx.Request) -> httpx.Response:
+        assert (request.method, str(request.url)) == ("POST", DECISIONS_URL)
+        assert request.headers["Authorization"] == f"Bearer {ENV_KEY}"
+        assert json.loads(request.content) == {
+            "model": model,
+            "state": state,
+            "questions": {"overdue": {"type": "noul", "instructions": instructions}},
+        }
+        return httpx.Response(
+            200,
+            json={
+                "model": "example/serving-decision-model",
+                "answers": {"overdue": {"type": "noul", "noul": 0.93}},
+                "usage": {"input_tokens": 10, "output_tokens": 0, "cost": 0.0001},
+            },
+        )
+
+    settings = Settings(Provider.OPENROUTER, CredentialSource.ENVIRONMENT)
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client([Task("review", {Provider.OPENROUTER: model})], http_client=transport)
+        decision = assert_type(
+            client.decide(settings, "review", state=state, questions={"overdue": instructions}),
+            Decision,
+        )
+    assert decision.model == "example/serving-decision-model"
+    assert assert_type(decision.answers["overdue"], float) == 0.93
+    assert decision.usage == Usage(10, 0, None, 0.0001)
+    assert "camlock._schema" not in sys.modules
+    assert "jsonschema" not in sys.modules
 
 
 def check_schema_worker() -> None:
@@ -301,6 +341,7 @@ def main() -> None:
         patch.dict(os.environ, {"OPENROUTER_API_KEY": ENV_KEY}),
         fake_keyring() if with_keyring else nullcontext(),
     ):
+        check_decision()
         check_example()
         check_schema_worker()
         if with_keyring:

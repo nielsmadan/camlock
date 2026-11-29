@@ -132,5 +132,37 @@ rotating the key. `store_unavailable` indicates a credential store that the app
 cannot access. Exception messages omit keys, prompts, and raw provider responses.
 Completion prompts and schemas are sent to OpenRouter and the serving provider.
 
+`camlock.REJECTS_DUPLICATE_JSON_KEYS` is `True` in builds that reject duplicate
+object keys at any depth in both the provider response envelope and the model's
+structured JSON output. Applications can check this flag before making requests.
+
+## Ask binary questions
+
+Register a concrete OpenRouter Decisions model. Call `decide` with your
+selected connection, the text to evaluate, and a mapping from question names
+to instructions. [OpenRouter Decisions model catalog](https://openrouter.ai/api/v1/models?output_modalities=decisions)
+
+```python
+from camlock import Client, Provider, Task
+
+client = Client([Task("invoice-review", {Provider.OPENROUTER: "typesafe/jev-1.14"})])
+decision = client.decide(
+    settings,
+    "invoice-review",
+    state="Invoice 234 was due April 5 and is still unpaid as of April 12.",
+    questions={"overdue": "Is the invoice overdue?"},
+)
+print(decision.answers["overdue"])
+```
+
+Each answer is a probability of true from `0.0` to `1.0`. Question names use
+1 to 64 ASCII letters, digits, underscores, or hyphens. Each instruction must
+contain text. The serving model ID is `decision.model`, and `decision.usage`
+reports token counts and cost when supplied. A refused question raises
+`content_filtered`. Missing or malformed answers raise `invalid_response`.
+Pass `timeout` in seconds to override the default of 10 seconds per HTTP
+phase. Camlock sends the state and instructions to OpenRouter and the
+serving provider.
+
 See the [CLI example](https://github.com/nielsmadan/camlock/blob/main/python/examples/README.md) for an optional live walkthrough or
 the [shared contract](https://github.com/nielsmadan/camlock/blob/main/spec/README.md) for the behavior verified offline.

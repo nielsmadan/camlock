@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from decimal import Decimal
 from enum import IntEnum
 from fractions import Fraction
-from math import isfinite
 from os import environ
 from pathlib import Path
 from typing import Any, Self
@@ -19,6 +18,7 @@ from referencing import Registry
 from referencing.exceptions import Unresolvable
 from referencing.jsonschema import DRAFT202012, SchemaRegistry, UnknownDialect
 
+from ._json import finite_float, read_json_object
 from .errors import CamlockError, ErrorCode
 
 _DRAFT_URI = "https://json-schema.org/draft/2020-12/schema"
@@ -45,13 +45,6 @@ class PreparedSchema:
     uses_regex: bool
 
 
-def _finite_float(value: str) -> float:
-    number = float(value)
-    if not isfinite(number):
-        raise ValueError("Expected a finite JSON number.")
-    return number
-
-
 class _ExactDecimal(float):
     # Keep the float type for jsonschema's integer check.
     __slots__ = ("_decimal",)
@@ -61,7 +54,7 @@ class _ExactDecimal(float):
     def __new__(cls, lexeme: str) -> Self:
         if len(lexeme) > _MAX_DECIMAL_DIGITS:
             raise ValueError("JSON decimal exceeds the supported precision.")
-        binary = _finite_float(lexeme)
+        binary = finite_float(lexeme)
         decimal = Decimal(lexeme)
         exponent = decimal.as_tuple().exponent
         if not isinstance(exponent, int) or abs(exponent) > _MAX_DECIMAL_DIGITS:
@@ -124,23 +117,6 @@ def _exact_operand(value: float) -> int | Decimal:
     if isinstance(value, int):
         return value
     return Decimal.from_float(value)
-
-
-def read_json_object(
-    data: str | bytes | bytearray, *, exact: bool = False
-) -> dict[str, Any] | None:
-    try:
-        value = json.loads(
-            data,
-            parse_float=_ExactDecimal if exact else _finite_float,
-            parse_constant=_finite_float,
-        )
-    except (ValueError, RecursionError, ArithmeticError):
-        pass
-    else:
-        if isinstance(value, dict):
-            return value
-    return None
 
 
 def _check_object_keys(schema: dict[str, Any]) -> None:
@@ -231,7 +207,7 @@ def _check_schema_references(schema: dict[str, Any]) -> bool:
 
 
 def _validate(text: str, validator: Draft202012Validator, status: int | None = None) -> None:
-    exact = read_json_object(text, exact=True)
+    exact = read_json_object(text, parse_float=_ExactDecimal)
     if exact is None:
         raise CamlockError(ErrorCode.INVALID_STRUCTURED_OUTPUT, status_code=status)
     try:

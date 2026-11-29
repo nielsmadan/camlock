@@ -1,4 +1,5 @@
 import os
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from sys import float_info
 from typing import Any
@@ -6,11 +7,11 @@ from typing import Any
 import httpx
 
 from . import _openrouter
-from ._schema import prepare_schema
 from .contracts import (
     Completion,
     ConnectionStatus,
     CredentialSource,
+    Decision,
     KeyStore,
     Message,
     ReasoningEffort,
@@ -21,10 +22,21 @@ from .contracts import (
 )
 from .errors import CamlockError, ErrorCode
 
+_QUESTION_KEY = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
 
 def _validate_settings(settings: object) -> None:
     if not isinstance(settings, Settings):
         raise CamlockError(ErrorCode.INVALID_SETTINGS)
+
+
+def _validate_timeout(timeout: object) -> None:
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not 0 < timeout <= float_info.max
+    ):
+        raise CamlockError(ErrorCode.INVALID_REQUEST)
 
 
 def _require_key(key: str | None) -> str:
@@ -66,6 +78,21 @@ def _message_payload(messages: Sequence[Message]) -> list[dict[str, str]]:
     ):
         raise CamlockError(ErrorCode.INVALID_REQUEST)
     return [{"role": message.role, "content": message.content} for message in snapshot]
+
+
+def _decision_questions(questions: Mapping[str, str]) -> dict[str, str]:
+    if not isinstance(questions, Mapping):
+        raise CamlockError(ErrorCode.INVALID_REQUEST)
+    snapshot = dict(questions)
+    if not snapshot or any(
+        not isinstance(name, str)
+        or _QUESTION_KEY.fullmatch(name) is None
+        or not isinstance(instructions, str)
+        or not str.strip(instructions)
+        for name, instructions in snapshot.items()
+    ):
+        raise CamlockError(ErrorCode.INVALID_REQUEST)
+    return snapshot
 
 
 class Client:
@@ -129,23 +156,18 @@ class Client:
         max_output_tokens: int | None = None,
     ) -> Completion:
         _validate_settings(settings)
-        if not isinstance(task, str) or not task.strip():
-            raise CamlockError(ErrorCode.INVALID_TASK)
-        registered = self._tasks.get(task)
-        if registered is None:
-            raise CamlockError(ErrorCode.UNKNOWN_TASK)
-        if (
-            isinstance(timeout, bool)
-            or not isinstance(timeout, (int, float))
-            or not 0 < timeout <= float_info.max
-        ):
-            raise CamlockError(ErrorCode.INVALID_REQUEST)
+        registered = self._require_task(task)
+        _validate_timeout(timeout)
         effort = _reasoning_effort(reasoning_effort)
         max_tokens = _max_output_tokens(max_output_tokens)
 
         model = registered.resolve_model(settings.provider)
         payload = _message_payload(messages)
-        prepared = prepare_schema(schema) if schema is not None else None
+        prepared = None
+        if schema is not None:
+            from ._schema import prepare_schema
+
+            prepared = prepare_schema(schema)
         key = _require_key(self._selected_key(settings))
         return _openrouter.complete(
             self._http_client,
@@ -157,6 +179,33 @@ class Client:
             reasoning_effort=effort,
             max_tokens=max_tokens,
         )
+
+    def decide(
+        self,
+        settings: Settings,
+        task: str,
+        *,
+        state: str,
+        questions: Mapping[str, str],
+        timeout: float = 10.0,
+    ) -> Decision:
+        _validate_settings(settings)
+        registered = self._require_task(task)
+        _validate_timeout(timeout)
+        if not isinstance(state, str):
+            raise CamlockError(ErrorCode.INVALID_REQUEST)
+        model = registered.resolve_model(settings.provider)
+        question_snapshot = _decision_questions(questions)
+        key = _require_key(self._selected_key(settings))
+        return _openrouter.decide(self._http_client, key, model, state, question_snapshot, timeout)
+
+    def _require_task(self, name: str) -> Task:
+        if not isinstance(name, str) or not name.strip():
+            raise CamlockError(ErrorCode.INVALID_TASK)
+        task = self._tasks.get(name)
+        if task is None:
+            raise CamlockError(ErrorCode.UNKNOWN_TASK)
+        return task
 
     def _require_store(self) -> KeyStore:
         if self._key_store is None:

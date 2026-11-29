@@ -15,6 +15,7 @@ from camlock import (
     Completion,
     ConnectionStatus,
     CredentialSource,
+    Decision,
     ErrorCode,
     Message,
     ModelLevel,
@@ -38,6 +39,12 @@ _TASKS = (Task("summary", ModelLevel.SMALL), Task("labels", {_PROVIDER: _PINNED}
 _MESSAGES = (Message("system", "Keep it short."), Message("user", "Synthetic prompt"))
 _KEY_URL = "https://openrouter.ai/api/v1/key"
 _CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
+_DECISIONS_URL = "https://openrouter.ai/api/alpha/decisions"
+_DECISION_STATE = "Synthetic prompt"
+_DECISION_QUESTIONS = {
+    "needs-review": "Does the record need more review?",
+    "seen": "Has a reviewer already read the record?",
+}
 
 
 class MemoryStore:
@@ -438,6 +445,125 @@ def test_completion_usage_is_read_leniently(case: dict[str, Any]) -> None:
 
     expected = case["expected"]
     assert completion.usage == (None if expected is None else Usage(**expected))
+
+
+@pytest.mark.parametrize("case", _CASES["decision_responses"], ids=lambda case: case["name"])
+def test_decision_sends_named_noul_questions_and_validates_answers(case: dict[str, Any]) -> None:
+    requests: list[httpx.Request] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            case["status"],
+            headers=case.get("headers"),
+            content=case.get("content"),
+            json=case.get("body"),
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        if "error" in case:
+            with pytest.raises(CamlockError) as caught:
+                client.decide(_ENV, "labels", state=_DECISION_STATE, questions=_DECISION_QUESTIONS)
+            _safe_error(caught.value, ErrorCode(case["error"]), case["status"])
+            assert caught.value.retry_after == case.get("retry_after")
+        else:
+            decision = client.decide(
+                _ENV, "labels", state=_DECISION_STATE, questions=_DECISION_QUESTIONS
+            )
+            assert decision == Decision(
+                _PROVIDER, case["body"]["model"], case["answers"], Usage(**case["usage"])
+            )
+            assert all(type(probability) is float for probability in decision.answers.values())
+
+    assert len(requests) == 1
+    request = requests[0]
+    assert (request.method, str(request.url)) == ("POST", _DECISIONS_URL)
+    assert request.headers["Authorization"] == f"Bearer {_KEY}"
+    assert request.extensions["timeout"] == {
+        name: 10.0 for name in ("connect", "read", "write", "pool")
+    }
+    assert json.loads(request.content) == {
+        "model": _PINNED,
+        "state": _DECISION_STATE,
+        "questions": {
+            "needs-review": {"type": "noul", "instructions": _DECISION_QUESTIONS["needs-review"]},
+            "seen": {"type": "noul", "instructions": _DECISION_QUESTIONS["seen"]},
+        },
+    }
+
+
+def test_decision_uses_selected_app_key_and_custom_timeout() -> None:
+    store = MemoryStore("synthetic-app-key")
+    questions = {"seen": _DECISION_QUESTIONS["seen"]}
+
+    def send(request: httpx.Request) -> httpx.Response:
+        assert request.headers["Authorization"] == "Bearer synthetic-app-key"
+        assert request.extensions["timeout"] == {
+            name: 2.5 for name in ("connect", "read", "write", "pool")
+        }
+        return httpx.Response(
+            200, json={"model": _ACTUAL, "answers": {"seen": {"type": "noul", "noul": 0.5}}}
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client(_TASKS, key_store=store, environ={_ENV_NAME: _KEY}, http_client=transport)
+        decision = client.decide(
+            _APP, "labels", state=_DECISION_STATE, questions=questions, timeout=2.5
+        )
+        assert decision == Decision(_PROVIDER, _ACTUAL, {"seen": 0.5})
+        store.key = None
+        with pytest.raises(CamlockError) as caught:
+            client.decide(_APP, "labels", state=_DECISION_STATE, questions=questions)
+        _safe_error(caught.value, ErrorCode.MISSING_KEY)
+    assert store.actions == [("get", _PROVIDER, None)] * 2
+
+
+@pytest.mark.parametrize(
+    ("overrides", "code"),
+    [
+        ({"settings": None}, ErrorCode.INVALID_SETTINGS),
+        ({"task": " "}, ErrorCode.INVALID_TASK),
+        ({"task": "unknown"}, ErrorCode.UNKNOWN_TASK),
+        ({"state": []}, ErrorCode.INVALID_REQUEST),
+        ({"questions": [("seen", "Is it seen?")]}, ErrorCode.INVALID_REQUEST),
+        ({"questions": {}}, ErrorCode.INVALID_REQUEST),
+        ({"questions": {7: "Is it seen?"}}, ErrorCode.INVALID_REQUEST),
+        ({"questions": {"seen\n": "Is it seen?"}}, ErrorCode.INVALID_REQUEST),
+        ({"questions": {"a" * 65: "Is it seen?"}}, ErrorCode.INVALID_REQUEST),
+        ({"questions": {"seen": True}}, ErrorCode.INVALID_REQUEST),
+        ({"questions": {"seen": " "}}, ErrorCode.INVALID_REQUEST),
+        ({"timeout": 0}, ErrorCode.INVALID_REQUEST),
+        ({"timeout": True}, ErrorCode.INVALID_REQUEST),
+        ({"timeout": float("inf")}, ErrorCode.INVALID_REQUEST),
+    ],
+)
+def test_invalid_decision_arguments_fail_before_key_lookup_or_transport(
+    overrides: dict[str, Any], code: ErrorCode
+) -> None:
+    arguments = {
+        "settings": _APP,
+        "task": "labels",
+        "state": _DECISION_STATE,
+        "questions": _DECISION_QUESTIONS,
+        **overrides,
+    }
+    with httpx.Client(transport=httpx.MockTransport(_no_request)) as transport:
+        client = Client(_TASKS, key_store=BrokenStore(), http_client=transport)
+        with pytest.raises(CamlockError) as caught:
+            client.decide(**arguments)
+        _safe_error(caught.value, code)
+
+
+def test_decision_timeout_hides_transport_details() -> None:
+    def send(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout(f"{_KEY} {_DECISION_STATE}", request=request)
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        with pytest.raises(CamlockError) as caught:
+            client.decide(_ENV, "labels", state=_DECISION_STATE, questions=_DECISION_QUESTIONS)
+        _safe_error(caught.value, ErrorCode.TIMEOUT)
 
 
 def test_borrowed_client_can_reject_a_buffered_success_status() -> None:

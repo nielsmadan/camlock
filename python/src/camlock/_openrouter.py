@@ -1,16 +1,20 @@
 import math
 import re
+from collections.abc import Mapping
 from contextlib import nullcontext
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from ._schema import PreparedSchema, read_json_object, structured_result
-from .contracts import Completion, Provider, ReasoningEffort, Usage
+from ._json import read_json_object
+from .contracts import Completion, Decision, Provider, ReasoningEffort, Usage
 from .errors import CamlockError, ErrorCode
 
-_API_URL = "https://openrouter.ai/api/v1"
+if TYPE_CHECKING:
+    from ._schema import PreparedSchema
+
+_API_URL = "https://openrouter.ai/api"
 _CONNECTION_TIMEOUT = 10.0
 _MAX_BODY_BYTES = 16 * 1024 * 1024
 _STATUS_ERRORS = MappingProxyType(
@@ -141,13 +145,20 @@ def _request(
 
 
 def verify_key(http_client: httpx.Client | None, api_key: str) -> None:
-    result, status = _request(http_client, api_key, "GET", "key", _CONNECTION_TIMEOUT)
+    result, status = _request(http_client, api_key, "GET", "v1/key", _CONNECTION_TIMEOUT)
     data = result.get("data")
     management_key = data.get("is_management_key") if isinstance(data, dict) else None
     if management_key is True:
         raise CamlockError(ErrorCode.MANAGEMENT_KEY, status_code=status)
     if management_key is not False:
         raise CamlockError(ErrorCode.INVALID_RESPONSE, status_code=status)
+
+
+def _response_model(result: dict[str, Any], status: int) -> str:
+    model = result.get("model")
+    if not isinstance(model, str) or not model.strip():
+        raise CamlockError(ErrorCode.INVALID_RESPONSE, status_code=status)
+    return model
 
 
 def _completion_fields(result: dict[str, Any], status: int) -> tuple[str, str]:
@@ -174,8 +185,8 @@ def _completion_fields(result: dict[str, Any], status: int) -> tuple[str, str]:
     if finish != "stop":
         raise CamlockError(ErrorCode.INCOMPLETE_RESPONSE, status_code=status)
 
-    model = result.get("model")
-    if not isinstance(model, str) or not model.strip() or not isinstance(message, dict):
+    model = _response_model(result, status)
+    if not isinstance(message, dict):
         raise CamlockError(ErrorCode.INVALID_RESPONSE, status_code=status)
     text = message.get("content")
     if text is not None and not isinstance(text, str):
@@ -194,28 +205,28 @@ def _token_count(value: object) -> int | None:
     return value if type(value) is int and value >= 0 else None
 
 
-def _cost(value: object) -> float | None:
+def _nonnegative_float(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     try:
-        cost = float(value)
+        number = float(value)
     except OverflowError:
         return None
-    return cost if math.isfinite(cost) and cost >= 0 else None
+    return number if math.isfinite(number) and number >= 0 else None
 
 
-def _usage(result: dict[str, Any]) -> Usage | None:
+def _usage(result: dict[str, Any], *, prompt_field: str, completion_field: str) -> Usage | None:
     usage = result.get("usage")
     if not isinstance(usage, dict):
         return None
-    details = usage.get("completion_tokens_details")
+    details = usage.get(f"{completion_field}_details")
     return Usage(
-        prompt_tokens=_token_count(usage.get("prompt_tokens")),
-        completion_tokens=_token_count(usage.get("completion_tokens")),
+        prompt_tokens=_token_count(usage.get(prompt_field)),
+        completion_tokens=_token_count(usage.get(completion_field)),
         reasoning_tokens=_token_count(
             details.get("reasoning_tokens") if isinstance(details, dict) else None
         ),
-        cost=_cost(usage.get("cost")),
+        cost=_nonnegative_float(usage.get("cost")),
     )
 
 
@@ -224,7 +235,7 @@ def complete(
     api_key: str,
     model: str,
     messages: list[dict[str, str]],
-    schema: PreparedSchema | None,
+    schema: "PreparedSchema | None",
     timeout: float,
     *,
     reasoning_effort: ReasoningEffort | None = None,
@@ -242,8 +253,57 @@ def complete(
         }
         payload["provider"] = {"require_parameters": True}
     result, status = _request(
-        http_client, api_key, "POST", "chat/completions", timeout, payload=payload
+        http_client, api_key, "POST", "v1/chat/completions", timeout, payload=payload
     )
     actual_model, text = _completion_fields(result, status)
-    parsed = structured_result(text, schema, status) if schema is not None else None
-    return Completion(Provider.OPENROUTER, actual_model, text, parsed, _usage(result))
+    parsed = None
+    if schema is not None:
+        from ._schema import structured_result
+
+        parsed = structured_result(text, schema, status)
+    usage = _usage(result, prompt_field="prompt_tokens", completion_field="completion_tokens")
+    return Completion(Provider.OPENROUTER, actual_model, text, parsed, usage)
+
+
+def _decision_answers(
+    answers: object, questions: dict[str, str], status: int
+) -> Mapping[str, float]:
+    if not isinstance(answers, dict) or answers.keys() != questions.keys():
+        raise CamlockError(ErrorCode.INVALID_RESPONSE, status_code=status)
+    probabilities: dict[str, float] = {}
+    for name, answer in answers.items():
+        if not isinstance(answer, dict):
+            raise CamlockError(ErrorCode.INVALID_RESPONSE, status_code=status)
+        answer_type = answer.get("type")
+        if answer_type == "refusal":
+            raise CamlockError(ErrorCode.CONTENT_FILTERED, status_code=status)
+        probability = _nonnegative_float(answer.get("noul"))
+        if answer_type != "noul" or probability is None or probability > 1:
+            raise CamlockError(ErrorCode.INVALID_RESPONSE, status_code=status)
+        probabilities[name] = probability
+    return MappingProxyType(probabilities)
+
+
+def decide(
+    http_client: httpx.Client | None,
+    api_key: str,
+    model: str,
+    state: str,
+    questions: dict[str, str],
+    timeout: float,
+) -> Decision:
+    payload = {
+        "model": model,
+        "state": state,
+        "questions": {
+            name: {"type": "noul", "instructions": instructions}
+            for name, instructions in questions.items()
+        },
+    }
+    result, status = _request(
+        http_client, api_key, "POST", "alpha/decisions", timeout, payload=payload
+    )
+    actual_model = _response_model(result, status)
+    answers = _decision_answers(result.get("answers"), questions, status)
+    usage = _usage(result, prompt_field="input_tokens", completion_field="output_tokens")
+    return Decision(Provider.OPENROUTER, actual_model, answers, usage)

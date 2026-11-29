@@ -85,6 +85,119 @@
     {"name": "null", "usage": null, "expected": null},
     {"name": "absent", "expected": null}
   ],
+  "decision_responses": [
+    {
+      "name": "probabilities_and_usage",
+      "status": 200,
+      "body": {
+        "model": "example/serving-decision-model",
+        "answers": {
+          "seen": {"type": "noul", "noul": 0},
+          "needs-review": {"type": "noul", "noul": 0.85, "confidence": 0.92}
+        },
+        "usage": {"input_tokens": 42, "output_tokens": 0, "cost": 0.00013}
+      },
+      "answers": {"needs-review": 0.85, "seen": 0.0},
+      "usage": {"prompt_tokens": 42, "completion_tokens": 0, "reasoning_tokens": null, "cost": 0.00013}
+    },
+    {
+      "name": "lenient_usage",
+      "status": 200,
+      "body": {
+        "model": "example/serving-decision-model",
+        "answers": {"needs-review": {"type": "noul", "noul": 1}, "seen": {"type": "noul", "noul": 0.2}},
+        "usage": {"input_tokens": -1, "output_tokens": true, "cost": "0.00013"}
+      },
+      "answers": {"needs-review": 1.0, "seen": 0.2},
+      "usage": {"prompt_tokens": null, "completion_tokens": null, "reasoning_tokens": null, "cost": null}
+    },
+    {
+      "name": "partial_refusal",
+      "status": 200,
+      "body": {
+        "model": "example/serving-decision-model",
+        "answers": {"needs-review": {"type": "noul", "noul": 0.9}, "seen": {"type": "refusal", "message": "synthetic-sensitive-key"}}
+      },
+      "error": "content_filtered"
+    },
+    {
+      "name": "missing_answer",
+      "status": 200,
+      "body": {"model": "example/serving-decision-model", "answers": {"needs-review": {"type": "noul", "noul": 0.9}}},
+      "error": "invalid_response"
+    },
+    {
+      "name": "unexpected_answer",
+      "status": 200,
+      "body": {
+        "model": "example/serving-decision-model",
+        "answers": {
+          "needs-review": {"type": "noul", "noul": 0.9},
+          "seen": {"type": "noul", "noul": 0.1},
+          "unrequested": {"type": "noul", "noul": 0.2}
+        }
+      },
+      "error": "invalid_response"
+    },
+    {
+      "name": "wrong_answer_type",
+      "status": 200,
+      "body": {"model": "example/serving-decision-model", "answers": {"needs-review": {"type": "score", "noul": 0.9}, "seen": {"type": "noul", "noul": 0.1}}},
+      "error": "invalid_response"
+    },
+    {
+      "name": "boolean_probability",
+      "status": 200,
+      "body": {"model": "example/serving-decision-model", "answers": {"needs-review": {"type": "noul", "noul": true}, "seen": {"type": "noul", "noul": 0.1}}},
+      "error": "invalid_response"
+    },
+    {
+      "name": "negative_probability",
+      "status": 200,
+      "body": {"model": "example/serving-decision-model", "answers": {"needs-review": {"type": "noul", "noul": -0.01}, "seen": {"type": "noul", "noul": 0.1}}},
+      "error": "invalid_response"
+    },
+    {
+      "name": "probability_above_one",
+      "status": 200,
+      "body": {"model": "example/serving-decision-model", "answers": {"needs-review": {"type": "noul", "noul": 1.01}, "seen": {"type": "noul", "noul": 0.1}}},
+      "error": "invalid_response"
+    },
+    {
+      "name": "nonfinite_probability",
+      "status": 200,
+      "content": "{\"model\":\"example/serving-decision-model\",\"answers\":{\"needs-review\":{\"type\":\"noul\",\"noul\":1e400},\"seen\":{\"type\":\"noul\",\"noul\":0.1}}}",
+      "error": "invalid_response"
+    },
+    {
+      "name": "duplicate_answer_key",
+      "status": 200,
+      "content": "{\"model\":\"example/model\",\"answers\":{\"needs-review\":{\"type\":\"noul\",\"noul\":0.2},\"seen\":{\"type\":\"noul\",\"noul\":0.1},\"needs-review\":{\"type\":\"noul\",\"noul\":0.8}}}",
+      "error": "invalid_response"
+    },
+    {
+      "name": "blank_model",
+      "status": 200,
+      "body": {"model": " ", "answers": {"needs-review": {"type": "noul", "noul": 0.9}, "seen": {"type": "noul", "noul": 0.1}}},
+      "error": "invalid_response"
+    },
+    {
+      "name": "rate_limited",
+      "status": 429,
+      "headers": {"Retry-After": "1.5"},
+      "body": {"error": {"code": 429, "message": "synthetic-sensitive-key Synthetic prompt"}},
+      "error": "rate_limited",
+      "retry_after": 1.5
+    },
+    {
+      "name": "duplicate_error_key",
+      "status": 429,
+      "headers": {"Retry-After": "1.5"},
+      "content": "{\"error\":{\"code\":429},\"error\":{\"message\":\"synthetic-sensitive-key\",\"metadata\":{\"error_type\":\"permission_denied\"}}}",
+      "error": "rate_limited",
+      "retry_after": 1.5
+    }
+  ],
   "structured": {
     "schema": {
       "type": "object",
@@ -108,6 +221,7 @@
       {"name": "incorrect_nested_type", "text": "{\"labels\":[{\"name\":\"draft\",\"confidence\":\"high\"}]}"},
       {"name": "wrong_root_type", "text": "[]"},
       {"name": "malformed_json", "text": "{\"labels\":["},
+      {"name": "duplicate_structured_key", "text": "{\"labels\":[{\"name\":\"draft\",\"\\u006eame\":\"final\",\"confidence\":0.5}]}"},
       {"name": "non_json_number", "text": "{\"labels\":[{\"name\":\"draft\",\"confidence\":NaN}]}"}
     ]
   }

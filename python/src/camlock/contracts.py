@@ -177,6 +177,14 @@ class Completion:
 
 
 @dataclass(frozen=True, slots=True)
+class Decision:
+    provider: Provider
+    model: str
+    answers: Mapping[str, float]
+    usage: Usage | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ConnectionStatus:
     settings: Settings | None
     key_available: bool
