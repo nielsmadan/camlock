@@ -1,6 +1,8 @@
+import base64
 import json
 import os
 import runpy
+import struct
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -21,16 +23,20 @@ import httpx
 import camlock
 from camlock import (
     CamlockError,
+    Choice,
     Client,
     ConnectionStatus,
     CredentialSource,
     Decision,
+    Embeddings,
     ErrorCode,
     KeyringStore,
     KeyStore,
     Message,
     ModelLevel,
     Provider,
+    RankedDocument,
+    Ranking,
     Settings,
     Task,
     Usage,
@@ -41,6 +47,8 @@ APP_KEY = "synthetic-dedicated-key"
 KEY_URL = "https://openrouter.ai/api/v1/key"
 CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
 DECISIONS_URL = "https://openrouter.ai/api/alpha/decisions"
+EMBEDDINGS_URL = "https://openrouter.ai/api/v1/embeddings"
+RERANK_URL = "https://openrouter.ai/api/v1/rerank"
 LABEL = {"label": {"category": "billing", "reason": "Duplicate charge"}}
 EXAMPLE = "example_cli.py"
 APP_CONFIG = {"ai": "codex", "appearance": {"theme": "dark"}}
@@ -173,6 +181,137 @@ def check_decision() -> None:
     assert decision.model == "example/serving-decision-model"
     assert assert_type(decision.answers["overdue"], float) == 0.93
     assert decision.usage == Usage(10, 0, None, 0.0001)
+    assert "camlock._schema" not in sys.modules
+    assert "jsonschema" not in sys.modules
+
+
+def check_choice() -> None:
+    model = "example/decision-model"
+    state = "The invoice is past due."
+    instructions = "Which team owns this?"
+    options = {"billing": "Money questions", "support": "Everything else"}
+
+    def send(request: httpx.Request) -> httpx.Response:
+        assert (request.method, str(request.url)) == ("POST", DECISIONS_URL)
+        assert request.headers["Authorization"] == f"Bearer {ENV_KEY}"
+        assert json.loads(request.content) == {
+            "model": model,
+            "state": state,
+            "questions": {
+                "choice": {"type": "choice", "instructions": instructions, "criteria": options}
+            },
+        }
+        return httpx.Response(
+            200,
+            json={
+                "model": "example/serving-decision-model",
+                "answers": {
+                    "choice": {
+                        "type": "choice",
+                        "choice": "billing",
+                        "probabilities": {"support": 0.25, "billing": 0.75},
+                    }
+                },
+                "usage": {"input_tokens": 10, "output_tokens": 2, "cost": 0.0001},
+            },
+        )
+
+    settings = Settings(Provider.OPENROUTER, CredentialSource.ENVIRONMENT)
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client([Task("route", {Provider.OPENROUTER: model})], http_client=transport)
+        choice = assert_type(
+            client.choose(
+                settings, "route", state=state, instructions=instructions, options=options
+            ),
+            Choice,
+        )
+    assert choice.model == "example/serving-decision-model"
+    assert choice.winner == "billing"
+    assert assert_type(choice.probabilities["billing"], float) == 0.75
+    assert list(choice.probabilities) == ["billing", "support"]
+    assert choice.usage == Usage(10, 2, None, 0.0001)
+    assert "camlock._schema" not in sys.modules
+    assert "jsonschema" not in sys.modules
+
+
+def check_embedding() -> None:
+    model = "example/embedding-model"
+    texts = ["first", "second"]
+    vectors = [[0.5, -0.25], [1.0, 2.0]]
+
+    def send(request: httpx.Request) -> httpx.Response:
+        assert (request.method, str(request.url)) == ("POST", EMBEDDINGS_URL)
+        assert request.headers["Authorization"] == f"Bearer {ENV_KEY}"
+        assert json.loads(request.content) == {
+            "model": model,
+            "input": texts,
+            "encoding_format": "base64",
+            "dimensions": 2,
+        }
+        return httpx.Response(
+            200,
+            json={
+                "model": "example/serving-embedding-model",
+                "data": [
+                    {
+                        "index": index,
+                        "embedding": base64.b64encode(struct.pack("<2f", *vector)).decode(),
+                    }
+                    for index, vector in enumerate(vectors)
+                ],
+                "usage": {"prompt_tokens": 6, "total_tokens": 6, "cost": 0.0001},
+            },
+        )
+
+    settings = Settings(Provider.OPENROUTER, CredentialSource.ENVIRONMENT)
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client([Task("embed", {Provider.OPENROUTER: model})], http_client=transport)
+        embeddings = assert_type(client.embed(settings, "embed", texts, dimensions=2), Embeddings)
+    assert embeddings.model == "example/serving-embedding-model"
+    assert embeddings.dimensions == 2
+    assert assert_type(embeddings.vectors[0][0], float) == 0.5
+    assert embeddings.vectors == ((0.5, -0.25), (1.0, 2.0))
+    assert embeddings.usage == Usage(6, None, None, 0.0001)
+    assert "camlock._schema" not in sys.modules
+    assert "jsonschema" not in sys.modules
+
+
+def check_rerank() -> None:
+    model = "example/rerank-model"
+    documents = ["first", "second", "third"]
+
+    def send(request: httpx.Request) -> httpx.Response:
+        assert (request.method, str(request.url)) == ("POST", RERANK_URL)
+        assert request.headers["Authorization"] == f"Bearer {ENV_KEY}"
+        assert json.loads(request.content) == {
+            "model": model,
+            "query": "query",
+            "documents": documents,
+            "top_n": 2,
+        }
+        return httpx.Response(
+            200,
+            json={
+                "model": "example/serving-rerank-model",
+                "results": [
+                    {"index": 0, "relevance_score": 0.25},
+                    {"index": 2, "relevance_score": 0.75},
+                ],
+                "usage": {"total_tokens": 9, "cost": 0.0001},
+            },
+        )
+
+    settings = Settings(Provider.OPENROUTER, CredentialSource.ENVIRONMENT)
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client([Task("rank", {Provider.OPENROUTER: model})], http_client=transport)
+        ranking = assert_type(
+            client.rerank(settings, "rank", query="query", documents=documents, top_n=2),
+            Ranking,
+        )
+    assert ranking.model == "example/serving-rerank-model"
+    assert assert_type(ranking.results[0], RankedDocument) == RankedDocument(2, 0.75)
+    assert ranking.results[1].index == 0
+    assert ranking.usage == Usage(9, None, None, 0.0001)
     assert "camlock._schema" not in sys.modules
     assert "jsonschema" not in sys.modules
 
@@ -342,6 +481,9 @@ def main() -> None:
         fake_keyring() if with_keyring else nullcontext(),
     ):
         check_decision()
+        check_choice()
+        check_embedding()
+        check_rerank()
         check_example()
         check_schema_worker()
         if with_keyring:

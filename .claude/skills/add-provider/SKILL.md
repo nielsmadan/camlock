@@ -25,6 +25,9 @@ and the quoted line it rests on:
 | Finish/stop reasons: normal stop, length, content filter, refusal, tool use | completion checks |
 | Structured output: JSON Schema support, strict mode, schema restrictions | `schema=` |
 | Reasoning control: levels or token budget, and what an unsupported level does | `reasoning_effort` |
+| Decision or choice endpoint, if any | adapter `decide`/`choose` |
+| Embeddings endpoint, encoding formats, dimension control | adapter `embed` |
+| Rerank endpoint, `top_n` semantics, score range | adapter `rerank` |
 | Output cap parameter, and whether it includes reasoning tokens | `max_output_tokens` |
 | Usage fields and whether cost is reported (often it is not, so it stays `None`) | `Usage` |
 | Error body shape, status codes, `Retry-After` on 429/503 | error mapping, `retry_after` |
@@ -46,13 +49,15 @@ Otherwise make a separate `chore:` commit that changes no behaviour and no fixtu
 
 1. Move the transport out of `_openrouter.py` into a shared private module (for example
    `_http.py`): `_request`, `_read_body`, the 16 MiB body cap, timeout and exception handling,
-   `_retry_after`, `_token_count` and `_cost`. Parameterise it by base URL, headers and an
-   error-mapping callback. Keep its guarantees exactly: `trust_env=False`, `auth=None`,
+   `_retry_after`, `_token_count`, `_finite_float`, `_nonnegative_float` and `_usage`.
+   Parameterise it by base URL, headers and an error-mapping callback. Keep its guarantees exactly: `trust_env=False`, `auth=None`,
    `follow_redirects=False`, `Accept-Encoding: identity` with other encodings rejected
    unread, a borrowed `http_client` never closed, and a default client always closed.
 2. Dispatch in `Client` with a `Provider` to adapter mapping. Each adapter exposes
    `verify_key(http_client, key)` and `complete(...)` with the current `_openrouter.complete`
-   signature.
+   signature, plus `decide`, `choose`, `embed` and `rerank`, each with its current
+   `_openrouter` signature. A provider without one of them rejects it with `invalid_request`
+   instead of leaving it out.
 3. Fix `Client._selected_key`: it reads `providers()[0].env_var`. Look the env var up by
    `settings.provider` instead.
 4. Run `timeout 300 just check`. The test count is unchanged and green.
@@ -84,6 +89,9 @@ Mirror `_openrouter.py` section by section:
 - Structured output: send the provider's schema format, and always pass the text through
   `structured_result` so local validation still decides.
 - Usage: build `Usage` leniently with the shared helpers. Never raise on usage shape.
+- `decide`, `choose`, `embed` and `rerank`: implement each against the provider's endpoint, or
+  reject it explicitly with `invalid_request` before any network access. Do not leave one
+  silently routed to OpenRouter.
 
 Invariants the existing tests enforce, so the new tests must enforce them too:
 - Raise `CamlockError` outside `except` blocks (the `except ...: pass`, then raise, pattern),

@@ -29,7 +29,10 @@ class ErrorCode(StrEnum):
 _MESSAGES = MappingProxyType(
     {
         ErrorCode.INVALID_SETTINGS: "Use a supported provider and credential_source in settings.",
-        ErrorCode.INVALID_TASK: "Tasks require unique nonblank names and a valid model policy.",
+        ErrorCode.INVALID_TASK: (
+            "Use a registered task with a unique nonblank name and a model policy "
+            "this request supports."
+        ),
         ErrorCode.UNKNOWN_TASK: "Choose a task registered with this Camlock client.",
         ErrorCode.INVALID_REQUEST: "Camlock received an invalid request.",
         ErrorCode.INVALID_SCHEMA: "Supply a valid object JSON Schema.",

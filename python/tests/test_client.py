@@ -11,15 +11,19 @@ import pytest
 
 from camlock import (
     CamlockError,
+    Choice,
     Client,
     Completion,
     ConnectionStatus,
     CredentialSource,
     Decision,
+    Embeddings,
     ErrorCode,
     Message,
     ModelLevel,
     Provider,
+    RankedDocument,
+    Ranking,
     ReasoningEffort,
     Settings,
     Task,
@@ -40,7 +44,18 @@ _MESSAGES = (Message("system", "Keep it short."), Message("user", "Synthetic pro
 _KEY_URL = "https://openrouter.ai/api/v1/key"
 _CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
 _DECISIONS_URL = "https://openrouter.ai/api/alpha/decisions"
+_EMBEDDINGS_URL = "https://openrouter.ai/api/v1/embeddings"
+_RERANK_URL = "https://openrouter.ai/api/v1/rerank"
+_RERANK_QUERY = "Synthetic prompt query"
+_RERANK_DOCUMENTS = ["Synthetic prompt one", "Synthetic prompt two", "Synthetic prompt three"]
 _DECISION_STATE = "Synthetic prompt"
+_EMBED_TEXTS = ["Synthetic prompt one", "Synthetic prompt two"]
+_CHOICE_INSTRUCTIONS = "Synthetic prompt: which team owns this?"
+_CHOICE_OPTIONS = {
+    "account": "Synthetic prompt: sign-in and profile",
+    "frontend": "Synthetic prompt: screens and layout",
+    "payments": "Synthetic prompt: billing & refunds",
+}
 _DECISION_QUESTIONS = {
     "needs-review": "Does the record need more review?",
     "seen": "Has a reviewer already read the record?",
@@ -553,6 +568,409 @@ def test_invalid_decision_arguments_fail_before_key_lookup_or_transport(
         with pytest.raises(CamlockError) as caught:
             client.decide(**arguments)
         _safe_error(caught.value, code)
+
+
+@pytest.mark.parametrize("case", _CASES["choice_responses"], ids=lambda case: case["name"])
+def test_choice_sends_one_choice_question_and_validates_the_answer(case: dict[str, Any]) -> None:
+    requests: list[httpx.Request] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            case["status"],
+            headers=case.get("headers"),
+            content=case.get("content"),
+            json=case.get("body"),
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        arguments: dict[str, Any] = {
+            "state": _DECISION_STATE,
+            "instructions": _CHOICE_INSTRUCTIONS,
+            "options": _CHOICE_OPTIONS,
+        }
+        if "error" in case:
+            with pytest.raises(CamlockError) as caught:
+                client.choose(_ENV, "labels", **arguments)
+            _safe_error(caught.value, ErrorCode(case["error"]), case["status"])
+            assert caught.value.retry_after == case.get("retry_after")
+        else:
+            expected = case["expected"]
+            choice = client.choose(_ENV, "labels", **arguments)
+            usage = expected["usage"]
+            assert choice == Choice(
+                _PROVIDER,
+                case["body"]["model"],
+                expected["winner"],
+                expected["probabilities"],
+                None if usage is None else Usage(**usage),
+            )
+            assert list(choice.probabilities) == list(_CHOICE_OPTIONS)
+            assert all(type(value) is float for value in choice.probabilities.values())
+            with pytest.raises(TypeError):
+                choice.probabilities["account"] = 1.0  # type: ignore[index]
+
+    assert len(requests) == 1
+    request = requests[0]
+    assert (request.method, str(request.url)) == ("POST", _DECISIONS_URL)
+    assert request.headers["Authorization"] == f"Bearer {_KEY}"
+    assert request.extensions["timeout"] == {
+        name: 10.0 for name in ("connect", "read", "write", "pool")
+    }
+    assert json.loads(request.content) == {
+        "model": _PINNED,
+        "state": _DECISION_STATE,
+        "questions": {
+            "choice": {
+                "type": "choice",
+                "instructions": _CHOICE_INSTRUCTIONS,
+                "criteria": _CHOICE_OPTIONS,
+            }
+        },
+    }
+
+
+def test_choice_uses_selected_app_key_and_custom_timeout() -> None:
+    store = MemoryStore("synthetic-app-key")
+    options = {"yes": "Synthetic prompt yes", "no": "Synthetic prompt no"}
+
+    def send(request: httpx.Request) -> httpx.Response:
+        assert request.headers["Authorization"] == "Bearer synthetic-app-key"
+        assert request.extensions["timeout"] == {
+            name: 2.5 for name in ("connect", "read", "write", "pool")
+        }
+        return httpx.Response(
+            200,
+            json={
+                "model": _ACTUAL,
+                "answers": {
+                    "choice": {
+                        "type": "choice",
+                        "choice": "no",
+                        "probabilities": {"yes": 0.25, "no": 0.75},
+                    }
+                },
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client(_TASKS, key_store=store, environ={_ENV_NAME: _KEY}, http_client=transport)
+        arguments: dict[str, Any] = {
+            "state": _DECISION_STATE,
+            "instructions": _CHOICE_INSTRUCTIONS,
+            "options": options,
+        }
+        choice = client.choose(_APP, "labels", timeout=2.5, **arguments)
+        assert choice == Choice(_PROVIDER, _ACTUAL, "no", {"yes": 0.25, "no": 0.75})
+        store.key = None
+        with pytest.raises(CamlockError) as caught:
+            client.choose(_APP, "labels", **arguments)
+        _safe_error(caught.value, ErrorCode.MISSING_KEY)
+    assert store.actions == [("get", _PROVIDER, None)] * 2
+
+
+@pytest.mark.parametrize(
+    ("overrides", "code"),
+    [
+        ({"settings": None}, ErrorCode.INVALID_SETTINGS),
+        ({"task": " "}, ErrorCode.INVALID_TASK),
+        ({"task": "unknown"}, ErrorCode.UNKNOWN_TASK),
+        ({"task": "summary"}, ErrorCode.INVALID_TASK),
+        ({"state": []}, ErrorCode.INVALID_REQUEST),
+        ({"instructions": " "}, ErrorCode.INVALID_REQUEST),
+        ({"instructions": 7}, ErrorCode.INVALID_REQUEST),
+        ({"options": [("a", "A"), ("b", "B")]}, ErrorCode.INVALID_REQUEST),
+        ({"options": {}}, ErrorCode.INVALID_REQUEST),
+        ({"options": {"a": "Synthetic prompt A"}}, ErrorCode.INVALID_REQUEST),
+        ({"options": {7: "A", "b": "B"}}, ErrorCode.INVALID_REQUEST),
+        ({"options": {" ": "A", "b": "B"}}, ErrorCode.INVALID_REQUEST),
+        ({"options": {"a": True, "b": "B"}}, ErrorCode.INVALID_REQUEST),
+        ({"options": {"a": " ", "b": "B"}}, ErrorCode.INVALID_REQUEST),
+        ({"timeout": 0}, ErrorCode.INVALID_REQUEST),
+        ({"timeout": True}, ErrorCode.INVALID_REQUEST),
+        ({"timeout": float("inf")}, ErrorCode.INVALID_REQUEST),
+    ],
+)
+def test_invalid_choice_arguments_fail_before_key_lookup_or_transport(
+    overrides: dict[str, Any], code: ErrorCode
+) -> None:
+    arguments = {
+        "settings": _APP,
+        "task": "labels",
+        "state": _DECISION_STATE,
+        "instructions": _CHOICE_INSTRUCTIONS,
+        "options": _CHOICE_OPTIONS,
+        **overrides,
+    }
+    with httpx.Client(transport=httpx.MockTransport(_no_request)) as transport:
+        client = Client(_TASKS, key_store=BrokenStore(), http_client=transport)
+        with pytest.raises(CamlockError) as caught:
+            client.choose(**arguments)
+        _safe_error(caught.value, code)
+
+
+@pytest.mark.parametrize("case", _CASES["embedding_responses"], ids=lambda case: case["name"])
+def test_embed_sends_base64_request_and_validates_vectors(case: dict[str, Any]) -> None:
+    requests: list[httpx.Request] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            case["status"],
+            headers=case.get("headers"),
+            content=case.get("content"),
+            json=case.get("body"),
+        )
+
+    arguments = case.get("arguments", {})
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        if "error" in case:
+            with pytest.raises(CamlockError) as caught:
+                client.embed(_ENV, "labels", _EMBED_TEXTS, **arguments)
+            _safe_error(caught.value, ErrorCode(case["error"]), case["status"])
+            assert caught.value.retry_after == case.get("retry_after")
+        else:
+            expected = case["expected"]
+            embeddings = client.embed(_ENV, "labels", _EMBED_TEXTS, **arguments)
+            usage = expected["usage"]
+            assert embeddings == Embeddings(
+                _PROVIDER,
+                case["body"]["model"],
+                tuple(tuple(vector) for vector in expected["vectors"]),
+                expected["dimensions"],
+                None if usage is None else Usage(**usage),
+            )
+            assert all(type(value) is float for vector in embeddings.vectors for value in vector)
+
+    assert len(requests) == 1
+    request = requests[0]
+    assert (request.method, str(request.url)) == ("POST", _EMBEDDINGS_URL)
+    assert request.headers["Authorization"] == f"Bearer {_KEY}"
+    assert request.extensions["timeout"] == {
+        name: 60.0 for name in ("connect", "read", "write", "pool")
+    }
+    assert json.loads(request.content) == {
+        "model": _PINNED,
+        "input": _EMBED_TEXTS,
+        "encoding_format": "base64",
+        **arguments,
+    }
+
+
+def test_embed_uses_selected_app_key_and_custom_timeout() -> None:
+    store = MemoryStore("synthetic-app-key")
+
+    def send(request: httpx.Request) -> httpx.Response:
+        assert request.headers["Authorization"] == "Bearer synthetic-app-key"
+        assert request.extensions["timeout"] == {
+            name: 2.5 for name in ("connect", "read", "write", "pool")
+        }
+        return httpx.Response(
+            200, json={"model": _ACTUAL, "data": [{"embedding": [0.5, 1.5], "index": 0}]}
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client(_TASKS, key_store=store, environ={_ENV_NAME: _KEY}, http_client=transport)
+        embeddings = client.embed(_APP, "labels", ("one",), timeout=2.5, dimensions=2)
+        assert embeddings == Embeddings(_PROVIDER, _ACTUAL, ((0.5, 1.5),), 2)
+        store.key = None
+        with pytest.raises(CamlockError) as caught:
+            client.embed(_APP, "labels", ["one"])
+        _safe_error(caught.value, ErrorCode.MISSING_KEY)
+    assert store.actions == [("get", _PROVIDER, None)] * 2
+
+
+def test_embed_sends_a_snapshot_of_a_sequence_that_changes_when_iterated() -> None:
+    class Shifting(Sequence[str]):
+        def __init__(self) -> None:
+            self.passes = 0
+
+        def __iter__(self) -> Iterator[str]:
+            self.passes += 1
+            return iter(["one"] if self.passes == 1 else ["one", "two"])
+
+        def __getitem__(self, index: Any) -> Any:
+            return "one"
+
+        def __len__(self) -> int:
+            return 1
+
+    sent: list[Any] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content)["input"])
+        return httpx.Response(
+            200, json={"model": _ACTUAL, "data": [{"embedding": [0.5, 1.5], "index": 0}]}
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        client.embed(_ENV, "labels", Shifting())
+    assert sent == [["one"]]
+
+
+@pytest.mark.parametrize(
+    ("overrides", "code"),
+    [
+        ({"settings": None}, ErrorCode.INVALID_SETTINGS),
+        ({"task": " "}, ErrorCode.INVALID_TASK),
+        ({"task": "unknown"}, ErrorCode.UNKNOWN_TASK),
+        ({"task": "summary"}, ErrorCode.INVALID_TASK),
+        ({"texts": "Synthetic prompt"}, ErrorCode.INVALID_REQUEST),
+        ({"texts": b"Synthetic prompt"}, ErrorCode.INVALID_REQUEST),
+        ({"texts": {"Synthetic prompt"}}, ErrorCode.INVALID_REQUEST),
+        ({"texts": []}, ErrorCode.INVALID_REQUEST),
+        ({"texts": [7]}, ErrorCode.INVALID_REQUEST),
+        ({"texts": [""]}, ErrorCode.INVALID_REQUEST),
+        ({"dimensions": True}, ErrorCode.INVALID_REQUEST),
+        ({"dimensions": 0}, ErrorCode.INVALID_REQUEST),
+        ({"dimensions": -1}, ErrorCode.INVALID_REQUEST),
+        ({"dimensions": 2.0}, ErrorCode.INVALID_REQUEST),
+        ({"dimensions": 65537}, ErrorCode.INVALID_REQUEST),
+        ({"input_type": " "}, ErrorCode.INVALID_REQUEST),
+        ({"input_type": 7}, ErrorCode.INVALID_REQUEST),
+        ({"timeout": 0}, ErrorCode.INVALID_REQUEST),
+        ({"timeout": True}, ErrorCode.INVALID_REQUEST),
+        ({"timeout": float("inf")}, ErrorCode.INVALID_REQUEST),
+    ],
+)
+def test_invalid_embed_arguments_fail_before_key_lookup_or_transport(
+    overrides: dict[str, Any], code: ErrorCode
+) -> None:
+    arguments = {"settings": _APP, "task": "labels", "texts": _EMBED_TEXTS, **overrides}
+    with httpx.Client(transport=httpx.MockTransport(_no_request)) as transport:
+        client = Client(_TASKS, key_store=BrokenStore(), http_client=transport)
+        with pytest.raises(CamlockError) as caught:
+            client.embed(**arguments)
+        _safe_error(caught.value, code)
+
+
+@pytest.mark.parametrize("case", _CASES["rerank_responses"], ids=lambda case: case["name"])
+def test_rerank_sends_request_and_sorts_results(case: dict[str, Any]) -> None:
+    requests: list[httpx.Request] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            case["status"],
+            headers=case.get("headers"),
+            content=case.get("content"),
+            json=case.get("body"),
+        )
+
+    arguments = case.get("arguments", {})
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        if "error" in case:
+            with pytest.raises(CamlockError) as caught:
+                client.rerank(
+                    _ENV, "labels", query=_RERANK_QUERY, documents=_RERANK_DOCUMENTS, **arguments
+                )
+            _safe_error(caught.value, ErrorCode(case["error"]), case["status"])
+            assert caught.value.retry_after == case.get("retry_after")
+        else:
+            expected = case["expected"]
+            ranking = client.rerank(
+                _ENV, "labels", query=_RERANK_QUERY, documents=_RERANK_DOCUMENTS, **arguments
+            )
+            usage = expected["usage"]
+            assert ranking == Ranking(
+                _PROVIDER,
+                case["body"]["model"],
+                tuple(RankedDocument(**item) for item in expected["results"]),
+                None if usage is None else Usage(**usage),
+            )
+            assert all(type(item.relevance_score) is float for item in ranking.results)
+
+    assert len(requests) == 1
+    request = requests[0]
+    assert (request.method, str(request.url)) == ("POST", _RERANK_URL)
+    assert request.headers["Authorization"] == f"Bearer {_KEY}"
+    assert request.extensions["timeout"] == {
+        name: 30.0 for name in ("connect", "read", "write", "pool")
+    }
+    sent = {"model": _PINNED, "query": _RERANK_QUERY, "documents": _RERANK_DOCUMENTS}
+    if "top_n" in arguments:
+        sent["top_n"] = min(arguments["top_n"], len(_RERANK_DOCUMENTS))
+    assert json.loads(request.content) == sent
+
+
+def test_rerank_uses_selected_app_key_and_custom_timeout() -> None:
+    store = MemoryStore("synthetic-app-key")
+
+    def send(request: httpx.Request) -> httpx.Response:
+        assert request.headers["Authorization"] == "Bearer synthetic-app-key"
+        assert request.extensions["timeout"] == {
+            name: 2.5 for name in ("connect", "read", "write", "pool")
+        }
+        return httpx.Response(
+            200, json={"model": _ACTUAL, "results": [{"index": 0, "relevance_score": 0.5}]}
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client(_TASKS, key_store=store, environ={_ENV_NAME: _KEY}, http_client=transport)
+        ranking = client.rerank(_APP, "labels", query="q", documents=("one",), timeout=2.5)
+        assert ranking == Ranking(_PROVIDER, _ACTUAL, (RankedDocument(0, 0.5),))
+        store.key = None
+        with pytest.raises(CamlockError) as caught:
+            client.rerank(_APP, "labels", query="q", documents=["one"])
+        _safe_error(caught.value, ErrorCode.MISSING_KEY)
+    assert store.actions == [("get", _PROVIDER, None)] * 2
+
+
+@pytest.mark.parametrize(
+    ("overrides", "code"),
+    [
+        ({"settings": None}, ErrorCode.INVALID_SETTINGS),
+        ({"task": " "}, ErrorCode.INVALID_TASK),
+        ({"task": "unknown"}, ErrorCode.UNKNOWN_TASK),
+        ({"task": "summary"}, ErrorCode.INVALID_TASK),
+        ({"query": " "}, ErrorCode.INVALID_REQUEST),
+        ({"query": ""}, ErrorCode.INVALID_REQUEST),
+        ({"query": 7}, ErrorCode.INVALID_REQUEST),
+        ({"documents": "Synthetic prompt"}, ErrorCode.INVALID_REQUEST),
+        ({"documents": b"Synthetic prompt"}, ErrorCode.INVALID_REQUEST),
+        ({"documents": bytearray(b"Synthetic prompt")}, ErrorCode.INVALID_REQUEST),
+        ({"documents": {"Synthetic prompt"}}, ErrorCode.INVALID_REQUEST),
+        ({"documents": []}, ErrorCode.INVALID_REQUEST),
+        ({"documents": [7]}, ErrorCode.INVALID_REQUEST),
+        ({"documents": [""]}, ErrorCode.INVALID_REQUEST),
+        ({"top_n": 0}, ErrorCode.INVALID_REQUEST),
+        ({"top_n": -1}, ErrorCode.INVALID_REQUEST),
+        ({"top_n": True}, ErrorCode.INVALID_REQUEST),
+        ({"top_n": 2.0}, ErrorCode.INVALID_REQUEST),
+        ({"timeout": 0}, ErrorCode.INVALID_REQUEST),
+        ({"timeout": True}, ErrorCode.INVALID_REQUEST),
+        ({"timeout": float("inf")}, ErrorCode.INVALID_REQUEST),
+    ],
+)
+def test_invalid_rerank_arguments_fail_before_key_lookup_or_transport(
+    overrides: dict[str, Any], code: ErrorCode
+) -> None:
+    arguments = {
+        "settings": _APP,
+        "task": "labels",
+        "query": _RERANK_QUERY,
+        "documents": _RERANK_DOCUMENTS,
+        **overrides,
+    }
+    with httpx.Client(transport=httpx.MockTransport(_no_request)) as transport:
+        client = Client(_TASKS, key_store=BrokenStore(), http_client=transport)
+        with pytest.raises(CamlockError) as caught:
+            client.rerank(**arguments)
+        _safe_error(caught.value, code)
+
+
+def test_decision_with_a_size_policy_task_fails_before_key_lookup_or_transport() -> None:
+    with httpx.Client(transport=httpx.MockTransport(_no_request)) as transport:
+        client = Client(_TASKS, key_store=BrokenStore(), http_client=transport)
+        with pytest.raises(CamlockError) as caught:
+            client.decide(
+                _APP, "summary", state=_DECISION_STATE, questions=_DECISION_QUESTIONS, timeout=0
+            )
+        _safe_error(caught.value, ErrorCode.INVALID_TASK)
 
 
 def test_decision_timeout_hides_transport_details() -> None:

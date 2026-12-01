@@ -185,6 +185,38 @@ class Decision:
 
 
 @dataclass(frozen=True, slots=True)
+class Choice:
+    provider: Provider
+    model: str
+    winner: str
+    probabilities: Mapping[str, float]
+    usage: Usage | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Embeddings:
+    provider: Provider
+    model: str
+    vectors: tuple[tuple[float, ...], ...]
+    dimensions: int
+    usage: Usage | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RankedDocument:
+    index: int
+    relevance_score: float
+
+
+@dataclass(frozen=True, slots=True)
+class Ranking:
+    provider: Provider
+    model: str
+    results: tuple[RankedDocument, ...]
+    usage: Usage | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ConnectionStatus:
     settings: Settings | None
     key_available: bool

@@ -8,12 +8,16 @@ import httpx
 
 from . import _openrouter
 from .contracts import (
+    Choice,
     Completion,
     ConnectionStatus,
     CredentialSource,
     Decision,
+    Embeddings,
     KeyStore,
     Message,
+    ModelLevel,
+    Ranking,
     ReasoningEffort,
     Settings,
     Task,
@@ -58,7 +62,7 @@ def _reasoning_effort(value: object) -> ReasoningEffort | None:
     raise CamlockError(ErrorCode.INVALID_REQUEST)
 
 
-def _max_output_tokens(value: object) -> int | None:
+def _positive_int(value: object) -> int | None:
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
@@ -93,6 +97,45 @@ def _decision_questions(questions: Mapping[str, str]) -> dict[str, str]:
     ):
         raise CamlockError(ErrorCode.INVALID_REQUEST)
     return snapshot
+
+
+def _nonblank(value: object) -> str:
+    if not isinstance(value, str) or not str.strip(value):
+        raise CamlockError(ErrorCode.INVALID_REQUEST)
+    return value
+
+
+def _choice_options(options: Mapping[str, str]) -> dict[str, str]:
+    if not isinstance(options, Mapping):
+        raise CamlockError(ErrorCode.INVALID_REQUEST)
+    snapshot = dict(options)
+    if len(snapshot) < 2:
+        raise CamlockError(ErrorCode.INVALID_REQUEST)
+    for name, description in snapshot.items():
+        _nonblank(name)
+        _nonblank(description)
+    return snapshot
+
+
+def _text_snapshot(texts: Sequence[str]) -> list[str]:
+    if not isinstance(texts, Sequence) or isinstance(texts, (str, bytes, bytearray)):
+        raise CamlockError(ErrorCode.INVALID_REQUEST)
+    snapshot = list(texts)
+    if not snapshot or any(not isinstance(text, str) or not text for text in snapshot):
+        raise CamlockError(ErrorCode.INVALID_REQUEST)
+    return snapshot
+
+
+def _embedding_dimensions(dimensions: int | None) -> int | None:
+    if dimensions is None:
+        return None
+    if (
+        isinstance(dimensions, bool)
+        or not isinstance(dimensions, int)
+        or not 1 <= dimensions <= 65536
+    ):
+        raise CamlockError(ErrorCode.INVALID_REQUEST)
+    return int(dimensions)
 
 
 class Client:
@@ -159,7 +202,7 @@ class Client:
         registered = self._require_task(task)
         _validate_timeout(timeout)
         effort = _reasoning_effort(reasoning_effort)
-        max_tokens = _max_output_tokens(max_output_tokens)
+        max_tokens = _positive_int(max_output_tokens)
 
         model = registered.resolve_model(settings.provider)
         payload = _message_payload(messages)
@@ -190,14 +233,90 @@ class Client:
         timeout: float = 10.0,
     ) -> Decision:
         _validate_settings(settings)
-        registered = self._require_task(task)
+        model = self._require_model(settings, task)
         _validate_timeout(timeout)
         if not isinstance(state, str):
             raise CamlockError(ErrorCode.INVALID_REQUEST)
-        model = registered.resolve_model(settings.provider)
         question_snapshot = _decision_questions(questions)
         key = _require_key(self._selected_key(settings))
         return _openrouter.decide(self._http_client, key, model, state, question_snapshot, timeout)
+
+    def choose(
+        self,
+        settings: Settings,
+        task: str,
+        *,
+        state: str,
+        instructions: str,
+        options: Mapping[str, str],
+        timeout: float = 10.0,
+    ) -> Choice:
+        _validate_settings(settings)
+        model = self._require_model(settings, task)
+        _validate_timeout(timeout)
+        if not isinstance(state, str):
+            raise CamlockError(ErrorCode.INVALID_REQUEST)
+        _nonblank(instructions)
+        option_snapshot = _choice_options(options)
+        key = _require_key(self._selected_key(settings))
+        return _openrouter.choose(
+            self._http_client, key, model, state, instructions, option_snapshot, timeout
+        )
+
+    def embed(
+        self,
+        settings: Settings,
+        task: str,
+        texts: Sequence[str],
+        *,
+        dimensions: int | None = None,
+        input_type: str | None = None,
+        timeout: float = 60.0,
+    ) -> Embeddings:
+        _validate_settings(settings)
+        model = self._require_model(settings, task)
+        _validate_timeout(timeout)
+        text_snapshot = _text_snapshot(texts)
+        size = _embedding_dimensions(dimensions)
+        if input_type is not None:
+            _nonblank(input_type)
+        key = _require_key(self._selected_key(settings))
+        return _openrouter.embed(
+            self._http_client,
+            key,
+            model,
+            text_snapshot,
+            timeout,
+            dimensions=size,
+            input_type=input_type,
+        )
+
+    def rerank(
+        self,
+        settings: Settings,
+        task: str,
+        *,
+        query: str,
+        documents: Sequence[str],
+        top_n: int | None = None,
+        timeout: float = 30.0,
+    ) -> Ranking:
+        _validate_settings(settings)
+        model = self._require_model(settings, task)
+        _validate_timeout(timeout)
+        _nonblank(query)
+        document_snapshot = _text_snapshot(documents)
+        limit = _positive_int(top_n)
+        key = _require_key(self._selected_key(settings))
+        return _openrouter.rerank(
+            self._http_client, key, model, query, document_snapshot, timeout, top_n=limit
+        )
+
+    def _require_model(self, settings: Settings, name: str) -> str:
+        task = self._require_task(name)
+        if isinstance(task.model, ModelLevel):
+            raise CamlockError(ErrorCode.INVALID_TASK)
+        return task.resolve_model(settings.provider)
 
     def _require_task(self, name: str) -> Task:
         if not isinstance(name, str) or not name.strip():

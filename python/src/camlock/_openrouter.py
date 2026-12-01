@@ -1,5 +1,7 @@
+import base64
 import math
 import re
+import struct
 from collections.abc import Mapping
 from contextlib import nullcontext
 from types import MappingProxyType
@@ -8,7 +10,17 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from ._json import read_json_object
-from .contracts import Completion, Decision, Provider, ReasoningEffort, Usage
+from .contracts import (
+    Choice,
+    Completion,
+    Decision,
+    Embeddings,
+    Provider,
+    RankedDocument,
+    Ranking,
+    ReasoningEffort,
+    Usage,
+)
 from .errors import CamlockError, ErrorCode
 
 if TYPE_CHECKING:
@@ -205,27 +217,39 @@ def _token_count(value: object) -> int | None:
     return value if type(value) is int and value >= 0 else None
 
 
-def _nonnegative_float(value: object) -> float | None:
+def _finite_float(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     try:
         number = float(value)
     except OverflowError:
         return None
-    return number if math.isfinite(number) and number >= 0 else None
+    return number if math.isfinite(number) else None
 
 
-def _usage(result: dict[str, Any], *, prompt_field: str, completion_field: str) -> Usage | None:
+def _nonnegative_float(value: object) -> float | None:
+    number = _finite_float(value)
+    return number if number is not None and number >= 0 else None
+
+
+def _usage(
+    result: dict[str, Any], *, prompt_field: str, completion_field: str | None
+) -> Usage | None:
     usage = result.get("usage")
     if not isinstance(usage, dict):
         return None
-    details = usage.get(f"{completion_field}_details")
+    completion = None
+    reasoning = None
+    if completion_field is not None:
+        completion = _token_count(usage.get(completion_field))
+        details = usage.get(f"{completion_field}_details")
+        reasoning = _token_count(
+            details.get("reasoning_tokens") if isinstance(details, dict) else None
+        )
     return Usage(
         prompt_tokens=_token_count(usage.get(prompt_field)),
-        completion_tokens=_token_count(usage.get(completion_field)),
-        reasoning_tokens=_token_count(
-            details.get("reasoning_tokens") if isinstance(details, dict) else None
-        ),
+        completion_tokens=completion,
+        reasoning_tokens=reasoning,
         cost=_nonnegative_float(usage.get("cost")),
     )
 
@@ -307,3 +331,166 @@ def decide(
     answers = _decision_answers(result.get("answers"), questions, status)
     usage = _usage(result, prompt_field="input_tokens", completion_field="output_tokens")
     return Decision(Provider.OPENROUTER, actual_model, answers, usage)
+
+
+def _choice_answer(
+    answers: object, options: dict[str, str], status: int
+) -> tuple[str, Mapping[str, float]]:
+    if not isinstance(answers, dict) or answers.keys() != {"choice"}:
+        raise CamlockError(ErrorCode.INVALID_RESPONSE, status_code=status)
+    answer = answers["choice"]
+    if not isinstance(answer, dict):
+        raise CamlockError(ErrorCode.INVALID_RESPONSE, status_code=status)
+    answer_type = answer.get("type")
+    if answer_type == "refusal":
+        raise CamlockError(ErrorCode.CONTENT_FILTERED, status_code=status)
+    winner = answer.get("choice")
+    raw = answer.get("probabilities")
+    if (
+        answer_type != "choice"
+        or not isinstance(winner, str)
+        or winner not in options
+        or not isinstance(raw, dict)
+        or raw.keys() != options.keys()
+    ):
+        raise CamlockError(ErrorCode.INVALID_RESPONSE, status_code=status)
+    probabilities: dict[str, float] = {}
+    for name in options:
+        probability = _nonnegative_float(raw[name])
+        if probability is None or probability > 1:
+            raise CamlockError(ErrorCode.INVALID_RESPONSE, status_code=status)
+        probabilities[name] = probability
+    return winner, MappingProxyType(probabilities)
+
+
+def choose(
+    http_client: httpx.Client | None,
+    api_key: str,
+    model: str,
+    state: str,
+    instructions: str,
+    options: dict[str, str],
+    timeout: float,
+) -> Choice:
+    payload = {
+        "model": model,
+        "state": state,
+        "questions": {
+            "choice": {"type": "choice", "instructions": instructions, "criteria": options}
+        },
+    }
+    result, status = _request(
+        http_client, api_key, "POST", "alpha/decisions", timeout, payload=payload
+    )
+    actual_model = _response_model(result, status)
+    winner, probabilities = _choice_answer(result.get("answers"), options, status)
+    usage = _usage(result, prompt_field="input_tokens", completion_field="output_tokens")
+    return Choice(Provider.OPENROUTER, actual_model, winner, probabilities, usage)
+
+
+def _vector(value: object, status: int) -> tuple[float, ...]:
+    numbers: list[float | None]
+    if isinstance(value, str):
+        try:
+            raw = base64.b64decode(value, validate=True)
+            numbers = (
+                [_finite_float(item) for item in struct.unpack(f"<{len(raw) // 4}f", raw)]
+                if raw
+                else []
+            )
+        except (ValueError, struct.error, OverflowError):
+            raw = b""
+            numbers = []
+        if not raw or len(raw) % 4:
+            raise CamlockError(ErrorCode.INVALID_RESPONSE, status_code=status)
+    elif isinstance(value, list):
+        numbers = [_finite_float(item) for item in value]
+    else:
+        numbers = []
+    if not numbers or any(number is None for number in numbers):
+        raise CamlockError(ErrorCode.INVALID_RESPONSE, status_code=status)
+    return tuple(float(number) for number in numbers if number is not None)
+
+
+def _embedding_vectors(
+    data: object, count: int, dimensions: int | None, status: int
+) -> tuple[tuple[float, ...], ...]:
+    if not isinstance(data, list) or len(data) != count:
+        raise CamlockError(ErrorCode.INVALID_RESPONSE, status_code=status)
+    if any(not isinstance(item, dict) for item in data):
+        raise CamlockError(ErrorCode.INVALID_RESPONSE, status_code=status)
+    indices = [item.get("index") for item in data if "index" in item]
+    if indices and len(indices) != count:
+        raise CamlockError(ErrorCode.INVALID_RESPONSE, status_code=status)
+    if indices and (
+        any(type(index) is not int for index in indices) or sorted(indices) != list(range(count))
+    ):
+        raise CamlockError(ErrorCode.INVALID_RESPONSE, status_code=status)
+    items = sorted(data, key=lambda item: item["index"]) if indices else data
+    vectors = tuple(_vector(item.get("embedding"), status) for item in items)
+    length = len(vectors[0])
+    if any(len(vector) != length for vector in vectors) or dimensions not in (None, length):
+        raise CamlockError(ErrorCode.INVALID_RESPONSE, status_code=status)
+    return vectors
+
+
+def embed(
+    http_client: httpx.Client | None,
+    api_key: str,
+    model: str,
+    texts: list[str],
+    timeout: float,
+    *,
+    dimensions: int | None,
+    input_type: str | None,
+) -> Embeddings:
+    payload: dict[str, Any] = {"model": model, "input": texts, "encoding_format": "base64"}
+    if dimensions is not None:
+        payload["dimensions"] = dimensions
+    if input_type is not None:
+        payload["input_type"] = input_type
+    result, status = _request(
+        http_client, api_key, "POST", "v1/embeddings", timeout, payload=payload
+    )
+    actual_model = _response_model(result, status)
+    vectors = _embedding_vectors(result.get("data"), len(texts), dimensions, status)
+    usage = _usage(result, prompt_field="prompt_tokens", completion_field=None)
+    return Embeddings(Provider.OPENROUTER, actual_model, vectors, len(vectors[0]), usage)
+
+
+def _ranked_documents(
+    results: object, count: int, limit: int, status: int
+) -> tuple[RankedDocument, ...]:
+    if not isinstance(results, list) or not 0 < len(results) <= limit:
+        raise CamlockError(ErrorCode.INVALID_RESPONSE, status_code=status)
+    ranked: list[RankedDocument] = []
+    seen: set[int] = set()
+    for item in results:
+        index = item.get("index") if isinstance(item, dict) else None
+        score = _finite_float(item.get("relevance_score")) if isinstance(item, dict) else None
+        if type(index) is not int or not 0 <= index < count or index in seen or score is None:
+            raise CamlockError(ErrorCode.INVALID_RESPONSE, status_code=status)
+        seen.add(index)
+        ranked.append(RankedDocument(index, score))
+    return tuple(sorted(ranked, key=lambda document: -document.relevance_score))
+
+
+def rerank(
+    http_client: httpx.Client | None,
+    api_key: str,
+    model: str,
+    query: str,
+    documents: list[str],
+    timeout: float,
+    *,
+    top_n: int | None,
+) -> Ranking:
+    limit = len(documents) if top_n is None else min(top_n, len(documents))
+    payload: dict[str, Any] = {"model": model, "query": query, "documents": documents}
+    if top_n is not None:
+        payload["top_n"] = limit
+    result, status = _request(http_client, api_key, "POST", "v1/rerank", timeout, payload=payload)
+    actual_model = _response_model(result, status)
+    results = _ranked_documents(result.get("results"), len(documents), limit, status)
+    usage = _usage(result, prompt_field="total_tokens", completion_field=None)
+    return Ranking(Provider.OPENROUTER, actual_model, results, usage)
