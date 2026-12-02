@@ -2,6 +2,19 @@
 
 All notable user-facing changes to Camlock for Python.
 
+## [0.3.0] - 2026-12-02
+
+
+### Features
+
+- Add OpenRouter binary decisions
+- Add OpenRouter choice, embeddings and reranking
+
+
+### Bug Fixes
+
+- Nest the deep-JSON config case past Python 3.15's stack limit (#1)
+
 ## [0.2.0] - 2026-11-28
 
 
@@ -25,6 +38,7 @@ All notable user-facing changes to Camlock for Python.
 
 - Add python openrouter library
 
+[0.3.0]: https://github.com/nielsmadan/camlock/compare/python-v0.2.0..python-v0.3.0
 [0.2.0]: https://github.com/nielsmadan/camlock/compare/python-v0.1.0..python-v0.2.0
 [0.1.0]: https://github.com/nielsmadan/camlock/tree/python-v0.1.0
 
