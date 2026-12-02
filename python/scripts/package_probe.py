@@ -7,6 +7,7 @@ import subprocess
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext, redirect_stdout
+from decimal import Decimal
 from functools import partial
 from hashlib import sha256
 from importlib import import_module
@@ -31,12 +32,16 @@ from camlock import (
     Embeddings,
     ErrorCode,
     KeyringStore,
+    KeyStatus,
     KeyStore,
     Message,
+    ModelInfo,
     ModelLevel,
+    Privacy,
     Provider,
     RankedDocument,
     Ranking,
+    RequestKind,
     Settings,
     Task,
     Usage,
@@ -49,6 +54,9 @@ CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
 DECISIONS_URL = "https://openrouter.ai/api/alpha/decisions"
 EMBEDDINGS_URL = "https://openrouter.ai/api/v1/embeddings"
 RERANK_URL = "https://openrouter.ai/api/v1/rerank"
+MODEL_URL = "https://openrouter.ai/api/v1/model"
+MODELS_URL = "https://openrouter.ai/api/v1/models"
+ZDR_URL = "https://openrouter.ai/api/v1/endpoints/zdr"
 LABEL = {"label": {"category": "billing", "reason": "Duplicate charge"}}
 EXAMPLE = "example_cli.py"
 APP_CONFIG = {"ai": "codex", "appearance": {"theme": "dark"}}
@@ -316,6 +324,104 @@ def check_rerank() -> None:
     assert "jsonschema" not in sys.modules
 
 
+def check_privacy() -> None:
+    model = "example/decision-model"
+    task = Task("private-review", {Provider.OPENROUTER: model}, privacy=Privacy.ZDR)
+    assert assert_type(task.privacy, Privacy) is Privacy.ZDR
+
+    def send(request: httpx.Request) -> httpx.Response:
+        assert (request.method, str(request.url)) == ("POST", DECISIONS_URL)
+        assert json.loads(request.content) == {
+            "model": model,
+            "state": "Synthetic prompt",
+            "questions": {"review": {"type": "noul", "instructions": "Synthetic prompt"}},
+            "provider": {"zdr": True},
+        }
+        return httpx.Response(
+            200, json={"model": model, "answers": {"review": {"type": "noul", "noul": 0.5}}}
+        )
+
+    settings = Settings(Provider.OPENROUTER, CredentialSource.ENVIRONMENT)
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client([task], http_client=transport)
+        decision = client.decide(
+            settings, task.name, state="Synthetic prompt", questions={"review": "Synthetic prompt"}
+        )
+    assert decision.answers == {"review": 0.5}
+
+
+def check_key_status() -> None:
+    def send(request: httpx.Request) -> httpx.Response:
+        assert (request.method, str(request.url)) == ("GET", KEY_URL)
+        assert request.headers["Authorization"] == f"Bearer {ENV_KEY}"
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "is_management_key": False,
+                    "limit": 5,
+                    "limit_remaining": 3.82,
+                    "limit_reset": "daily",
+                    "usage": 145.5,
+                }
+            },
+        )
+
+    settings = Settings(Provider.OPENROUTER, CredentialSource.ENVIRONMENT)
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        status = assert_type(Client(http_client=transport).key_status(settings), KeyStatus)
+    assert status == KeyStatus(Provider.OPENROUTER, 5.0, 3.82, "daily", 145.5, None)
+
+
+def check_catalog() -> None:
+    model = "example/embedding-model"
+    entry = {
+        "id": model,
+        "name": "Example: Embedding Model",
+        "context_length": 8192,
+        "pricing": {"prompt": "0.00000002", "completion": "0"},
+        "supported_parameters": [],
+        "endpoints": ["/api/v1/embeddings"],
+    }
+    responses = {
+        f"{MODEL_URL}/{model}": {"data": entry},
+        f"{MODELS_URL}?output_modalities=embeddings": {
+            "data": [entry, {**entry, "id": "example/retained-model"}]
+        },
+        ZDR_URL: {
+            "data": [
+                {"model_id": model, "safety_retention": False},
+                {"model_id": "example/retained-model", "safety_retention": True},
+            ]
+        },
+    }
+    urls: list[str] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        urls.append(str(request.url))
+        assert request.method == "GET"
+        assert "Authorization" not in request.headers
+        return httpx.Response(200, json=responses[str(request.url)])
+
+    task = Task("search-index", {Provider.OPENROUTER: model}, privacy=Privacy.ZDR)
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client([task], http_client=transport)
+        info = assert_type(client.model_info(Provider.OPENROUTER, task.name), ModelInfo)
+        models = client.list_models(Provider.OPENROUTER, RequestKind.EMBEDDING, privacy=Privacy.ZDR)
+    assert_type(models, tuple[ModelInfo, ...])
+    assert assert_type(info.pricing.prompt, Decimal | None) == Decimal("0.00000002")
+    assert info.request_kinds == {RequestKind.EMBEDDING}
+    assert info.zdr_available is True and info.structured_output is False
+    assert models == (info,)
+    assert urls == [
+        f"{MODEL_URL}/{model}",
+        ZDR_URL,
+        f"{MODELS_URL}?output_modalities=embeddings",
+        ZDR_URL,
+    ]
+    assert "camlock._schema" not in sys.modules
+
+
 def check_schema_worker() -> None:
     schema = {"type": "object", "properties": {"label": {"pattern": "^[a-z]+$"}}}
     result = {"label": "billing"}
@@ -484,6 +590,9 @@ def main() -> None:
         check_choice()
         check_embedding()
         check_rerank()
+        check_privacy()
+        check_key_status()
+        check_catalog()
         check_example()
         check_schema_worker()
         if with_keyring:

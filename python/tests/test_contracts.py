@@ -6,7 +6,16 @@ from typing import Any, cast
 
 import pytest
 
-from camlock import CamlockError, CredentialSource, ErrorCode, ModelLevel, Provider, Settings, Task
+from camlock import (
+    CamlockError,
+    CredentialSource,
+    ErrorCode,
+    ModelLevel,
+    Privacy,
+    Provider,
+    Settings,
+    Task,
+)
 from camlock.contracts import build_task_registry
 
 _FIXTURE_PATH = Path(__file__).resolve().parents[2] / "spec" / "fixtures" / "contracts.json"
@@ -64,6 +73,43 @@ def test_task_snapshots_caller_models() -> None:
     models[Provider.OPENROUTER] = "example/model-v2"
 
     assert task.resolve_model(Provider.OPENROUTER) == "example/model-v1"
+
+
+def _privacy_arguments(case: Mapping[str, Any]) -> dict[str, Any]:
+    return {"privacy": case["privacy"]} if "privacy" in case else {}
+
+
+@pytest.mark.parametrize("case", _VECTORS["task_privacy"]["valid"], ids=lambda case: case["name"])
+def test_task_normalizes_privacy(case: Mapping[str, Any]) -> None:
+    task = Task("summary", ModelLevel.SMALL, **_privacy_arguments(case))
+
+    assert task.privacy is Privacy(case["expected"])
+
+
+@pytest.mark.parametrize("case", _VECTORS["task_privacy"]["invalid"], ids=lambda case: case["name"])
+def test_task_rejects_invalid_privacy(case: Mapping[str, Any]) -> None:
+    with pytest.raises(CamlockError) as caught:
+        Task("summary", ModelLevel.SMALL, **_privacy_arguments(case))
+
+    assert caught.value.code is ErrorCode(case["error"])
+    assert caught.value.__context__ is None
+
+
+def test_task_rejects_other_enum_privacy() -> None:
+    with pytest.raises(CamlockError) as caught:
+        Task("summary", ModelLevel.SMALL, privacy=ModelLevel.STANDARD)  # type: ignore[arg-type]
+
+    assert caught.value.code is ErrorCode.INVALID_TASK
+    assert caught.value.__context__ is None
+
+
+def test_task_privacy_participates_in_equality_and_hash() -> None:
+    standard = Task("summary", ModelLevel.SMALL)
+    private = Task("summary", ModelLevel.SMALL, privacy=Privacy.NO_TRAINING)
+
+    assert private.privacy is Privacy.NO_TRAINING
+    assert private != standard
+    assert hash(private) != hash(standard)
 
 
 def test_registry_accepts_a_set_of_both_model_policies() -> None:

@@ -3,6 +3,8 @@ import socket
 import subprocess
 import traceback
 from collections.abc import Callable, Iterator, Sequence
+from decimal import Decimal
+from enum import StrEnum
 from pathlib import Path
 from typing import Any, cast
 
@@ -19,12 +21,17 @@ from camlock import (
     Decision,
     Embeddings,
     ErrorCode,
+    KeyStatus,
     Message,
+    ModelInfo,
     ModelLevel,
+    ModelPricing,
+    Privacy,
     Provider,
     RankedDocument,
     Ranking,
     ReasoningEffort,
+    RequestKind,
     Settings,
     Task,
     Usage,
@@ -46,6 +53,16 @@ _CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
 _DECISIONS_URL = "https://openrouter.ai/api/alpha/decisions"
 _EMBEDDINGS_URL = "https://openrouter.ai/api/v1/embeddings"
 _RERANK_URL = "https://openrouter.ai/api/v1/rerank"
+_MODEL_URL = "https://openrouter.ai/api/v1/model"
+_MODELS_URL = "https://openrouter.ai/api/v1/models"
+_ZDR_URL = "https://openrouter.ai/api/v1/endpoints/zdr"
+_CATALOG_MODEL = "example/chat-model"
+_MODALITIES = {
+    "completion": "text",
+    "decision": "decisions",
+    "embedding": "embeddings",
+    "rerank": "rerank",
+}
 _RERANK_QUERY = "Synthetic prompt query"
 _RERANK_DOCUMENTS = ["Synthetic prompt one", "Synthetic prompt two", "Synthetic prompt three"]
 _DECISION_STATE = "Synthetic prompt"
@@ -126,6 +143,15 @@ def _no_request(request: httpx.Request) -> httpx.Response:
     pytest.fail(f"Unexpected network request to {request.url}")
 
 
+def _fixture_response(case: dict[str, Any]) -> httpx.Response:
+    return httpx.Response(
+        case["status"],
+        headers=case.get("headers"),
+        json=case.get("body"),
+        content=case.get("content"),
+    )
+
+
 @pytest.mark.parametrize("case", _CASES["key_checks"], ids=lambda case: case["name"])
 def test_key_check_uses_fixed_endpoint_and_checks_key_type(case: dict[str, Any]) -> None:
     requests: list[httpx.Request] = []
@@ -151,6 +177,372 @@ def test_key_check_uses_fixed_endpoint_and_checks_key_type(case: dict[str, Any])
     assert request.extensions["timeout"] == {
         name: 10.0 for name in ("connect", "read", "write", "pool")
     }
+
+
+@pytest.mark.parametrize("case", _CASES["key_status_responses"], ids=lambda case: case["name"])
+def test_key_status_reads_key_budget(case: dict[str, Any]) -> None:
+    requests: list[httpx.Request] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return _fixture_response(case)
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client(environ={_ENV_NAME: _KEY}, http_client=transport)
+        if "error" in case:
+            with pytest.raises(CamlockError) as caught:
+                client.key_status(_ENV)
+            _safe_error(caught.value, ErrorCode(case["error"]), case["status"])
+            assert caught.value.retry_after == case.get("retry_after")
+        else:
+            assert client.key_status(_ENV) == KeyStatus(_PROVIDER, **case["expected"])
+
+    (request,) = requests
+    assert (request.method, str(request.url)) == ("GET", _KEY_URL)
+    assert request.content == b""
+    assert request.headers["Authorization"] == f"Bearer {_KEY}"
+    assert request.extensions["timeout"] == {
+        name: 10.0 for name in ("connect", "read", "write", "pool")
+    }
+
+
+def test_key_status_uses_selected_app_key() -> None:
+    store = MemoryStore(_KEY)
+
+    def send(request: httpx.Request) -> httpx.Response:
+        assert request.headers["Authorization"] == f"Bearer {_KEY}"
+        return _accepted_key()
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client(environ={}, key_store=store, http_client=transport)
+        assert client.key_status(_APP) == KeyStatus(_PROVIDER, None, None, None, None, None)
+
+    assert store.actions == [("get", _PROVIDER, None)]
+
+
+class _HostileKey(str):
+    def __format__(self, format_spec: str) -> str:
+        raise ValueError(f"leaked {_KEY}")
+
+    def __str__(self) -> str:
+        raise ValueError(f"leaked {_KEY}")
+
+
+def test_key_that_cannot_be_formatted_is_an_invalid_request() -> None:
+    with httpx.Client(transport=httpx.MockTransport(_no_request)) as transport:
+        client = Client(environ={}, key_store=MemoryStore(_HostileKey(_KEY)), http_client=transport)
+        with pytest.raises(CamlockError) as caught:
+            client.key_status(_APP)
+
+    _safe_error(caught.value, ErrorCode.INVALID_REQUEST)
+
+
+@pytest.mark.parametrize("settings", [_ENV, _APP])
+def test_key_status_requires_the_selected_key_before_transport(settings: Settings) -> None:
+    with httpx.Client(transport=httpx.MockTransport(_no_request)) as transport:
+        client = Client(environ={}, key_store=MemoryStore(), http_client=transport)
+        with pytest.raises(CamlockError) as caught:
+            client.key_status(settings)
+
+    _safe_error(caught.value, ErrorCode.MISSING_KEY)
+
+
+def _catalog_info(expected: dict[str, Any]) -> ModelInfo:
+    pricing = {
+        field: None if value is None else Decimal(value)
+        for field, value in expected["pricing"].items()
+    }
+    return ModelInfo(
+        provider=_PROVIDER,
+        model=expected["model"],
+        name=expected["name"],
+        context_length=expected["context_length"],
+        pricing=ModelPricing(**pricing),
+        request_kinds=frozenset(RequestKind(kind) for kind in expected["request_kinds"]),
+        structured_output=expected["structured_output"],
+        zdr_available=expected["zdr_available"],
+    )
+
+
+def _catalog_route(request: httpx.Request) -> str:
+    path = request.url.path
+    if path == "/api/v1/endpoints/zdr":
+        return "zdr"
+    if path == "/api/v1/models":
+        return "list"
+    assert path.startswith("/api/v1/model/")
+    return "model"
+
+
+def _keyless_client(send: Callable[[httpx.Request], httpx.Response]) -> httpx.Client:
+    return httpx.Client(
+        transport=httpx.MockTransport(send),
+        auth=("synthetic-user", _KEY),
+        headers={"Authorization": f"Bearer {_KEY}"},
+        params={"key": _KEY},
+        cookies={"session": _KEY},
+    )
+
+
+def _assert_keyless(request: httpx.Request, timeout: float) -> None:
+    assert request.method == "GET"
+    assert "Authorization" not in request.headers
+    assert "Cookie" not in request.headers
+    assert request.content == b""
+    assert _KEY not in str(request.url)
+    assert all(_KEY not in value for _, value in request.headers.items())
+    assert request.extensions["timeout"] == {
+        name: timeout for name in ("connect", "read", "write", "pool")
+    }
+
+
+def _catalog_requests(
+    case: dict[str, Any], call: Callable[[Client], object]
+) -> tuple[object, list[tuple[str, httpx.Request]]]:
+    requests: list[tuple[str, httpx.Request]] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        route = _catalog_route(request)
+        requests.append((route, request))
+        if route not in case["responses"]:
+            pytest.fail(f"Unexpected catalog request to {request.url}")
+        return _fixture_response({"name": case["name"], **case["responses"][route]})
+
+    result: object = None
+    with _keyless_client(send) as transport:
+        client = Client(
+            [_catalog_task(case)],
+            environ={_ENV_NAME: _KEY},
+            key_store=BrokenStore(),
+            http_client=transport,
+        )
+        if "error" in case:
+            with pytest.raises(CamlockError) as caught:
+                call(client)
+            _safe_error(caught.value, ErrorCode(case["error"]), case["status"])
+            assert caught.value.retry_after == case.get("retry_after")
+        else:
+            result = call(client)
+    assert sorted(route for route, _ in requests) == sorted(case["responses"])
+    return result, requests
+
+
+def _catalog_task(case: dict[str, Any]) -> Task:
+    arguments = {"model": _CATALOG_MODEL, "privacy": "standard", **case.get("arguments", {})}
+    return Task("catalog", {_PROVIDER: arguments["model"]}, privacy=arguments["privacy"])
+
+
+def _assert_prices_are_decimals(info: ModelInfo) -> None:
+    for field in ("prompt", "completion", "request", "input_cache_read", "input_cache_write"):
+        value = getattr(info.pricing, field)
+        assert value is None or type(value) is Decimal
+
+
+@pytest.mark.parametrize("case", _CASES["model_info_responses"], ids=lambda case: case["name"])
+def test_model_info_reads_the_public_catalog_without_a_key(case: dict[str, Any]) -> None:
+    model = _catalog_task(case).resolve_model(_PROVIDER)
+    result, requests = _catalog_requests(
+        case, lambda client: client.model_info(_PROVIDER, "catalog")
+    )
+
+    if "error" not in case:
+        assert isinstance(result, ModelInfo)
+        assert result == _catalog_info(case["expected"])
+        _assert_prices_are_decimals(result)
+    urls = {"model": f"{_MODEL_URL}/{model}", "zdr": _ZDR_URL}
+    for route, request in requests:
+        assert str(request.url) == urls[route]
+        _assert_keyless(request, 10.0)
+
+
+@pytest.mark.parametrize("case", _CASES["model_list_responses"], ids=lambda case: case["name"])
+def test_list_models_filters_the_public_catalog_without_a_key(case: dict[str, Any]) -> None:
+    arguments = {"privacy": "standard", **case["arguments"]}
+    result, requests = _catalog_requests(
+        case,
+        lambda client: client.list_models(
+            _PROVIDER, arguments["kind"], privacy=arguments["privacy"]
+        ),
+    )
+
+    if "error" not in case:
+        assert isinstance(result, tuple)
+        assert result == tuple(_catalog_info(expected) for expected in case["expected"])
+        for info in result:
+            _assert_prices_are_decimals(info)
+    modality = _MODALITIES[arguments["kind"]]
+    urls = {"list": f"{_MODELS_URL}?output_modalities={modality}", "zdr": _ZDR_URL}
+    for route, request in requests:
+        assert str(request.url) == urls[route]
+        _assert_keyless(request, 30.0)
+
+
+def test_catalog_calls_work_before_setup_and_accept_enums_and_timeouts() -> None:
+    requests: list[httpx.Request] = []
+    entry = {"id": "openai/gpt-5.6-luna", "endpoints": ["/api/v1/chat/completions"]}
+
+    def send(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        route = _catalog_route(request)
+        if route == "zdr":
+            return httpx.Response(200, json={"data": []})
+        return httpx.Response(200, json={"data": [entry] if route == "list" else entry})
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client([Task("summary", ModelLevel.SMALL)], environ={}, http_client=transport)
+        info = client.model_info(_PROVIDER, "summary", timeout=2.5)
+        models = client.list_models(
+            _PROVIDER, RequestKind.COMPLETION, privacy=Privacy.STANDARD, timeout=4
+        )
+
+    assert info.model == "openai/gpt-5.6-luna"
+    assert models == (info,)
+    assert [str(request.url) for request in requests] == [
+        f"{_MODEL_URL}/openai/gpt-5.6-luna",
+        _ZDR_URL,
+        f"{_MODELS_URL}?output_modalities=text",
+        _ZDR_URL,
+    ]
+    for request, timeout in zip(requests, (2.5, 2.5, 4, 4), strict=True):
+        _assert_keyless(request, timeout)
+
+
+@pytest.mark.parametrize(
+    ("model", "path"),
+    [
+        ("example/model?x=1", "/api/v1/model/example/model%3Fx%3D1"),
+        ("example/model#part", "/api/v1/model/example/model%23part"),
+        ("example/100%", "/api/v1/model/example/100%25"),
+        ("example/%2e%2e", "/api/v1/model/example/%252e%252e"),
+        ("~example/model-latest", "/api/v1/model/~example/model-latest"),
+        ("example/model:online", "/api/v1/model/example/model:online"),
+        ("example/caf\u00e9 model", "/api/v1/model/example/caf%C3%A9%20model"),
+    ],
+)
+def test_model_info_quotes_the_model_path(model: str, path: str) -> None:
+    paths: list[bytes] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.raw_path)
+        if _catalog_route(request) == "zdr":
+            return httpx.Response(
+                200, json={"data": [{"model_id": model, "safety_retention": False}]}
+            )
+        return httpx.Response(200, json={"data": {"id": model}})
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client([Task("catalog", {_PROVIDER: model})], http_client=transport)
+        info = client.model_info(_PROVIDER, "catalog")
+
+    assert info.model == model and info.zdr_available is True
+    assert paths == [path.encode(), b"/api/v1/endpoints/zdr"]
+
+
+@pytest.mark.parametrize(
+    ("model", "code"),
+    [
+        ("..", ErrorCode.INVALID_TASK),
+        ("../key", ErrorCode.INVALID_TASK),
+        ("example/..", ErrorCode.INVALID_TASK),
+        ("a/./b", ErrorCode.INVALID_TASK),
+        (".", ErrorCode.INVALID_TASK),
+        ("a//b", ErrorCode.INVALID_TASK),
+        ("/example/model", ErrorCode.INVALID_TASK),
+        ("example/model/", ErrorCode.INVALID_TASK),
+        ("example/\udc80", ErrorCode.INVALID_REQUEST),
+        ("example/" + "a" * 70000, ErrorCode.INVALID_REQUEST),
+    ],
+    ids=[
+        "parent",
+        "parent_prefix",
+        "parent_suffix",
+        "current",
+        "only_current",
+        "empty",
+        "leading_slash",
+        "trailing_slash",
+        "lone_surrogate",
+        "too_long",
+    ],
+)
+def test_model_info_rejects_unsafe_model_paths_before_transport(
+    model: str, code: ErrorCode
+) -> None:
+    with httpx.Client(transport=httpx.MockTransport(_no_request)) as transport:
+        client = Client([Task("catalog", {_PROVIDER: model})], http_client=transport)
+        with pytest.raises(CamlockError) as caught:
+            client.model_info(_PROVIDER, "catalog")
+    _safe_error(caught.value, code)
+
+
+class _Kind(StrEnum):
+    COMPLETION = "completion"
+
+
+_INVALID_TIMEOUTS = [0, -1, float("nan"), float("inf"), True, 10**1000]
+
+
+@pytest.mark.parametrize(
+    ("provider", "task", "timeout", "code"),
+    [
+        ("openrouter", "catalog", 10.0, ErrorCode.INVALID_REQUEST),
+        (None, "missing", 0, ErrorCode.INVALID_REQUEST),
+        (_PROVIDER, "", 0, ErrorCode.INVALID_TASK),
+        (_PROVIDER, 5, 10.0, ErrorCode.INVALID_TASK),
+        (_PROVIDER, "missing", 0, ErrorCode.UNKNOWN_TASK),
+        *(
+            (_PROVIDER, "catalog", timeout, ErrorCode.INVALID_REQUEST)
+            for timeout in _INVALID_TIMEOUTS
+        ),
+        (_PROVIDER, "unsafe", 0, ErrorCode.INVALID_REQUEST),
+        (_PROVIDER, "unsafe", 10.0, ErrorCode.INVALID_TASK),
+    ],
+)
+def test_invalid_model_info_arguments_fail_before_key_lookup_or_transport(
+    provider: object, task: object, timeout: object, code: ErrorCode
+) -> None:
+    tasks = [Task("catalog", {_PROVIDER: _CATALOG_MODEL}), Task("unsafe", {_PROVIDER: "../key"})]
+    with httpx.Client(transport=httpx.MockTransport(_no_request)) as transport:
+        client = Client(
+            tasks, environ={_ENV_NAME: _KEY}, key_store=BrokenStore(), http_client=transport
+        )
+        with pytest.raises(CamlockError) as caught:
+            client.model_info(
+                cast(Provider, provider), cast(str, task), timeout=cast(float, timeout)
+            )
+    _safe_error(caught.value, code)
+
+
+@pytest.mark.parametrize(
+    ("provider", "kind", "privacy", "timeout"),
+    [
+        ("openrouter", "completion", "standard", 30.0),
+        (_PROVIDER, "chat", "standard", 30.0),
+        (_PROVIDER, None, "standard", 30.0),
+        (_PROVIDER, 1, "standard", 30.0),
+        (_PROVIDER, _Kind.COMPLETION, "standard", 30.0),
+        (_PROVIDER, ModelLevel.SMALL, "standard", 30.0),
+        (_PROVIDER, "completion", "private", 30.0),
+        (_PROVIDER, "completion", True, 30.0),
+        (_PROVIDER, "completion", None, 30.0),
+        (_PROVIDER, "completion", ModelLevel.STANDARD, 30.0),
+        (_PROVIDER, "completion", Privacy.NO_TRAINING, 30.0),
+        *((_PROVIDER, "completion", "standard", timeout) for timeout in _INVALID_TIMEOUTS),
+    ],
+)
+def test_invalid_list_models_arguments_fail_before_key_lookup_or_transport(
+    provider: object, kind: object, privacy: object, timeout: object
+) -> None:
+    with httpx.Client(transport=httpx.MockTransport(_no_request)) as transport:
+        client = Client(environ={_ENV_NAME: _KEY}, key_store=BrokenStore(), http_client=transport)
+        with pytest.raises(CamlockError) as caught:
+            client.list_models(
+                cast(Provider, provider),
+                cast(str, kind),
+                privacy=cast(str, privacy),
+                timeout=cast(float, timeout),
+            )
+    _safe_error(caught.value, ErrorCode.INVALID_REQUEST)
 
 
 def test_local_status_distinguishes_unconfigured_missing_and_unavailable() -> None:
@@ -982,6 +1374,118 @@ def test_decision_timeout_hides_transport_details() -> None:
         with pytest.raises(CamlockError) as caught:
             client.decide(_ENV, "labels", state=_DECISION_STATE, questions=_DECISION_QUESTIONS)
         _safe_error(caught.value, ErrorCode.TIMEOUT)
+
+
+@pytest.mark.parametrize(
+    ("privacy", "expected"),
+    [
+        (Privacy.STANDARD, {}),
+        (Privacy.NO_TRAINING, {"provider": {"data_collection": "deny"}}),
+        (Privacy.ZDR, {"provider": {"zdr": True}}),
+    ],
+)
+def test_task_privacy_routes_all_requests(privacy: Privacy, expected: dict[str, Any]) -> None:
+    bodies = iter(
+        [
+            _chat_body(),
+            {"model": _ACTUAL, "answers": {"review": {"type": "noul", "noul": 0.5}}},
+            {
+                "model": _ACTUAL,
+                "answers": {
+                    "choice": {
+                        "type": "choice",
+                        "choice": "account",
+                        "probabilities": {"account": 0.5, "frontend": 0.25, "payments": 0.25},
+                    }
+                },
+            },
+            {"model": _ACTUAL, "data": [{"embedding": [0.5]}]},
+            {"model": _ACTUAL, "results": [{"index": 0, "relevance_score": 0.5}]},
+        ]
+    )
+    routing: list[dict[str, Any]] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        routing.append(payload.get("provider"))
+        return httpx.Response(200, json=next(bodies))
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        task = Task("labels", {_PROVIDER: _PINNED}, privacy=privacy)
+        client = Client([task], environ={_ENV_NAME: _KEY}, http_client=transport)
+        client.complete(_ENV, "labels", [Message("user", "Synthetic prompt")])
+        client.decide(
+            _ENV, "labels", state=_DECISION_STATE, questions={"review": "Synthetic prompt"}
+        )
+        client.choose(
+            _ENV,
+            "labels",
+            state=_DECISION_STATE,
+            instructions=_CHOICE_INSTRUCTIONS,
+            options=_CHOICE_OPTIONS,
+        )
+        client.embed(_ENV, "labels", _EMBED_TEXTS[:1])
+        client.rerank(_ENV, "labels", query=_RERANK_QUERY, documents=_RERANK_DOCUMENTS)
+
+    assert routing == [expected.get("provider")] * 5
+
+
+def test_schema_routing_does_not_leak_into_the_next_call() -> None:
+    case = _CASES["structured"]
+    providers: list[Any] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        providers.append(json.loads(request.content).get("provider"))
+        return httpx.Response(200, json=_chat_body(case["valid_text"]))
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        task = Task("labels", {_PROVIDER: _PINNED}, privacy=Privacy.ZDR)
+        client = Client([task], environ={_ENV_NAME: _KEY}, http_client=transport)
+        client.complete(_ENV, "labels", _MESSAGES[-1:], schema=case["schema"])
+        client.complete(_ENV, "labels", _MESSAGES[-1:])
+
+    assert providers == [{"require_parameters": True, "zdr": True}, {"zdr": True}]
+
+
+def test_size_task_privacy_reaches_the_request() -> None:
+    def send(request: httpx.Request) -> httpx.Response:
+        assert json.loads(request.content)["provider"] == {"data_collection": "deny"}
+        return httpx.Response(200, json=_chat_body())
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        task = Task("labels", ModelLevel.SMALL, privacy=Privacy.NO_TRAINING)
+        client = Client([task], environ={_ENV_NAME: _KEY}, http_client=transport)
+        client.complete(_ENV, "labels", _MESSAGES[-1:])
+
+
+@pytest.mark.parametrize(
+    "case",
+    [c for c in _CASES["http_errors"] if c["error"] == "privacy_unavailable"],
+    ids=lambda case: case["name"],
+)
+def test_privacy_unavailable_applies_to_every_endpoint(case: dict[str, Any]) -> None:
+    transport = httpx.MockTransport(lambda _: httpx.Response(case["status"], json=case["body"]))
+    with httpx.Client(transport=transport) as http:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=http)
+        with pytest.raises(CamlockError) as caught:
+            client.embed(_ENV, "labels", _EMBED_TEXTS[:1])
+
+    _safe_error(caught.value, ErrorCode.PRIVACY_UNAVAILABLE, 404)
+
+
+def test_structured_completion_combines_zdr_and_required_parameters() -> None:
+    case = _CASES["structured"]
+
+    def send(request: httpx.Request) -> httpx.Response:
+        assert json.loads(request.content)["provider"] == {"require_parameters": True, "zdr": True}
+        return httpx.Response(200, json=_chat_body(case["valid_text"]))
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        task = Task("labels", {_PROVIDER: _PINNED}, privacy=Privacy.ZDR)
+        client = Client([task], environ={_ENV_NAME: _KEY}, http_client=transport)
+        result = client.complete(_ENV, "labels", _MESSAGES[-1:], schema=case["schema"])
+
+    assert result.parsed == case["expected"]
 
 
 def test_borrowed_client_can_reject_a_buffered_success_status() -> None:

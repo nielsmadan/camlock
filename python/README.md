@@ -138,6 +138,85 @@ Completion prompts and schemas are sent to OpenRouter and the serving provider.
 object keys at any depth in both the provider response envelope and the model's
 structured JSON output. Applications can check this flag before making requests.
 
+## Check the key's budget
+
+`client.key_status(settings)` uses the selected key and returns a `KeyStatus`
+with its limit, the budget remaining under that limit, and total usage in US dollars, plus the
+limit's reset interval and the key's expiry when reported.
+
+```python
+if settings is not None:
+    budget = client.key_status(settings)
+    print(budget.remaining)
+```
+
+`limit` and `remaining` are `None` for an unlimited key, and `remaining` is
+`0.0` for an overspent one. `remaining` is what is left under the key's own limit, not an
+account balance, and `limit_reset` is the provider's opaque label. Checking the account
+credit balance requires a management key, which Camlock rejects.
+
+## Keep sensitive tasks private
+
+Set `privacy=Privacy.ZDR` on a task to route only to zero-data-retention
+endpoints. OpenRouter also treats Safety Retention endpoints, which may retain
+prompts and responses to prevent abuse but never for training, as eligible
+unless your account's privacy settings are "ZDR only". `Privacy.NO_TRAINING`
+excludes providers that may store data, and the default `Privacy.STANDARD` uses the account's routing
+settings. Task privacy adds to any privacy settings on your account.
+
+```python
+from camlock import Client, ModelLevel, Privacy, Task
+
+client = Client([Task("private-summary", ModelLevel.SMALL, privacy=Privacy.ZDR)])
+```
+
+The registered level applies to every request for that task. When routing
+finds no endpoint that meets the data policy, Camlock raises
+`CamlockError` with code `privacy_unavailable`.
+
+## Look up models
+
+`model_info` and `list_models` read OpenRouter's public catalog. They take a
+`Provider` instead of settings, send no API key, and work before setup.
+`model_info` resolves a registered task's model, sizes included, and returns a
+`ModelInfo`.
+
+```python
+from camlock import Client, ModelLevel, Privacy, Provider, RequestKind, Task
+
+client = Client([Task("summary", ModelLevel.SMALL)])
+info = client.model_info(Provider.OPENROUTER, "summary")
+print(info.model, info.context_length, info.pricing.prompt, info.zdr_available)
+
+private_embedders = client.list_models(
+    Provider.OPENROUTER, RequestKind.EMBEDDING, privacy=Privacy.ZDR
+)
+print([model.model for model in private_embedders])
+```
+
+`ModelInfo` holds the catalog's model ID, display name, context length,
+`request_kinds`, whether the model serves strict JSON Schema output, and
+whether it has a strict zero-data-retention endpoint. `pricing` holds
+`Decimal` US dollar prices per prompt and completion token, per request, and
+per cached input token read and written. A missing or malformed field is
+`None` (or empty or false). Prices are model-level and exclude tiered pricing
+and variant surcharges: a lookup of a variant such as `:online` describes the
+base model and reports `zdr_available` as `False`.
+
+`list_models` returns a tuple of the models that serve a `RequestKind`, or its
+string value, in OpenRouter's order. `privacy=Privacy.ZDR` keeps only models
+with a strict ZDR endpoint and, as `model_info` does for a ZDR task, reports
+structured output only when one of those endpoints supports it.
+`Privacy.NO_TRAINING` raises `invalid_request`, since no public data confirms
+it. The ZDR list previews routing; a ZDR task can still raise
+`privacy_unavailable`.
+
+A call makes two requests, one of them a download of about 1 MB, and its
+`timeout` (10 seconds for `model_info`, 30 for `list_models`) applies to each
+request. A model the catalog does not have raises `invalid_task` after one
+request, and `list_models(privacy=NO_TRAINING)` makes none. Camlock does not
+cache results.
+
 ## Ask binary questions
 
 Register a concrete OpenRouter Decisions model; a size raises `invalid_task`.

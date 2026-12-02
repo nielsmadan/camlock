@@ -2,8 +2,9 @@
 
 Camlock gives Python applications named model tasks and explicit OpenRouter
 connections. The host application owns settings, tasks, prompts, and schemas.
-Camlock verifies the selected key, sends completion, decision, choice,
-embedding, and rerank requests, and validates structured results. Completion
+Camlock verifies the selected key, reports its budget, looks up models in the
+provider's public catalog, sends completion, decision, choice, embedding, and
+rerank requests, and validates structured results. Completion
 prompts, decision and choice inputs, embedding texts, and rerank queries and
 documents go to OpenRouter and the serving provider.
 

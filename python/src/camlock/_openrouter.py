@@ -2,23 +2,30 @@ import base64
 import math
 import re
 import struct
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import nullcontext
+from decimal import Decimal
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, assert_never
+from urllib.parse import quote
 
 import httpx
 
-from ._json import read_json_object
+from ._json import finite_float, read_json_object
 from .contracts import (
     Choice,
     Completion,
     Decision,
     Embeddings,
+    KeyStatus,
+    ModelInfo,
+    ModelPricing,
+    Privacy,
     Provider,
     RankedDocument,
     Ranking,
     ReasoningEffort,
+    RequestKind,
     Usage,
 )
 from .errors import CamlockError, ErrorCode
@@ -42,6 +49,16 @@ _STATUS_ERRORS = MappingProxyType(
     }
 )
 _RETRY_AFTER = re.compile(r"[0-9]+(?:\.[0-9]+)?")
+_PRICE = re.compile(r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
+_KEY_ERRORS = frozenset({ErrorCode.KEY_REJECTED, ErrorCode.FORBIDDEN, ErrorCode.CREDITS_REQUIRED})
+_KIND_ROUTES = MappingProxyType(
+    {
+        RequestKind.COMPLETION: ("/api/v1/chat/completions", "text"),
+        RequestKind.DECISION: ("/api/alpha/decisions", "decisions"),
+        RequestKind.EMBEDDING: ("/api/v1/embeddings", "embeddings"),
+        RequestKind.RERANK: ("/api/v1/rerank", "rerank"),
+    }
+)
 _PROVIDER_ERRORS = MappingProxyType(
     {
         "authentication": ErrorCode.KEY_REJECTED,
@@ -75,6 +92,11 @@ def _provider_error(status: int, details: object, retry_after: float | None = No
             error_type = metadata.get("error_type")
             if isinstance(error_type, str):
                 code = _PROVIDER_ERRORS.get(error_type, code)
+            embedded_404 = 200 <= status < 300 and type(numeric_code) is int and numeric_code == 404
+            if status == 404 or embedded_404:
+                step = metadata.get("failed_routing_step")
+                if isinstance(step, str) and step == "Filter by Data Policy":
+                    code = ErrorCode.PRIVACY_UNAVAILABLE
     return CamlockError(code, status_code=status, retry_after=retry_after)
 
 
@@ -92,26 +114,28 @@ def _read_body(response: httpx.Response) -> bytearray | None:
 
 def _request(
     http_client: httpx.Client | None,
-    api_key: str,
+    api_key: str | None,
     method: str,
     path: str,
     timeout: float,
     *,
     payload: dict[str, Any] | None = None,
+    params: dict[str, str] | None = None,
+    parse_float: Callable[[str], float] = finite_float,
 ) -> tuple[dict[str, Any], int]:
+    headers = {"Accept": "application/json", "Accept-Encoding": "identity"}
     try:
+        if api_key is not None:
+            headers["Authorization"] = f"Bearer {api_key}"
         request = httpx.Request(
             method,
-            f"{_API_URL}/{path}",
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Accept": "application/json",
-                "Accept-Encoding": "identity",
-            },
+            f"{_API_URL}/{quote(path, safe='/:~')}",
+            params=params,
+            headers=headers,
             json=payload,
             extensions={"timeout": httpx.Timeout(timeout).as_dict()},
         )
-    except (ValueError, TypeError, RecursionError):
+    except (ValueError, TypeError, RecursionError, UnicodeError, httpx.InvalidURL):
         request = None
     if request is None or (http_client is not None and http_client.is_closed):
         raise CamlockError(ErrorCode.INVALID_REQUEST)
@@ -144,26 +168,205 @@ def _request(
         error = ErrorCode.NETWORK_ERROR
 
     status = response.status_code if response is not None else None
-    result = read_json_object(body) if body is not None else None
+    result = read_json_object(body, parse_float=parse_float) if body is not None else None
     if status is None:
         raise CamlockError(error)
     details = result.get("error") if result is not None else None
     if client_rejected_response or not 200 <= status < 300 or details is not None:
         retry_after = None if 200 <= status < 300 or response is None else _retry_after(response)
-        raise _provider_error(status, details, retry_after)
+        failure = _provider_error(status, details, retry_after)
+        if api_key is None and failure.code in _KEY_ERRORS:
+            failure = CamlockError(
+                ErrorCode.PROVIDER_ERROR, status_code=status, retry_after=retry_after
+            )
+        raise failure
     if result is None:
         raise CamlockError(error, status_code=status)
     return result, status
 
 
-def verify_key(http_client: httpx.Client | None, api_key: str) -> None:
-    result, status = _request(http_client, api_key, "GET", "v1/key", _CONNECTION_TIMEOUT)
+def _regular_key_data(
+    http_client: httpx.Client | None,
+    api_key: str,
+    *,
+    parse_float: Callable[[str], float] = finite_float,
+) -> dict[str, Any]:
+    result, status = _request(
+        http_client, api_key, "GET", "v1/key", _CONNECTION_TIMEOUT, parse_float=parse_float
+    )
     data = result.get("data")
-    management_key = data.get("is_management_key") if isinstance(data, dict) else None
-    if management_key is True:
-        raise CamlockError(ErrorCode.MANAGEMENT_KEY, status_code=status)
-    if management_key is not False:
+    if isinstance(data, dict):
+        management_key = data.get("is_management_key")
+        if management_key is True:
+            raise CamlockError(ErrorCode.MANAGEMENT_KEY, status_code=status)
+        if management_key is False:
+            return data
+    raise CamlockError(ErrorCode.INVALID_RESPONSE, status_code=status)
+
+
+def verify_key(http_client: httpx.Client | None, api_key: str) -> None:
+    _regular_key_data(http_client, api_key)
+
+
+def key_status(http_client: httpx.Client | None, api_key: str) -> KeyStatus:
+    data = _regular_key_data(http_client, api_key, parse_float=float)
+    return KeyStatus(
+        provider=Provider.OPENROUTER,
+        limit=_nonnegative_float(data.get("limit")),
+        remaining=_remaining(data.get("limit_remaining")),
+        limit_reset=_nonblank_string(data.get("limit_reset")),
+        usage=_nonnegative_float(data.get("usage")),
+        expires_at=_nonblank_string(data.get("expires_at")),
+    )
+
+
+def _remaining(value: object) -> float | None:
+    number = _finite_float(value)
+    return None if number is None else max(number, 0.0)
+
+
+def _nonblank_string(value: object) -> str | None:
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _price(value: object) -> Decimal | None:
+    if not isinstance(value, str) or _PRICE.fullmatch(value) is None:
+        return None
+    try:
+        price = Decimal(value)
+        valid = price.is_finite() and price >= 0 and -30 <= price.adjusted() <= 30
+    except ArithmeticError:
+        valid = False
+    return price if valid else None
+
+
+def _pricing(value: object) -> ModelPricing:
+    pricing = value if isinstance(value, dict) else {}
+    return ModelPricing(
+        prompt=_price(pricing.get("prompt")),
+        completion=_price(pricing.get("completion")),
+        request=_price(pricing.get("request")),
+        input_cache_read=_price(pricing.get("input_cache_read")),
+        input_cache_write=_price(pricing.get("input_cache_write")),
+    )
+
+
+def _structured(entry: dict[str, Any]) -> bool:
+    parameters = entry.get("supported_parameters")
+    return isinstance(parameters, list) and "structured_outputs" in parameters
+
+
+def _data_list(result: dict[str, Any], status: int) -> list[Any]:
+    data = result.get("data")
+    if not isinstance(data, list):
         raise CamlockError(ErrorCode.INVALID_RESPONSE, status_code=status)
+    return data
+
+
+def _zdr_endpoints(http_client: httpx.Client | None, timeout: float) -> dict[str, bool]:
+    result, status = _request(http_client, None, "GET", "v1/endpoints/zdr", timeout)
+    structured: dict[str, bool] = {}
+    for entry in _data_list(result, status):
+        if not isinstance(entry, dict) or entry.get("safety_retention") is not False:
+            continue
+        model_id = entry.get("model_id")
+        if isinstance(model_id, str):
+            structured[model_id] = structured.get(model_id, False) or _structured(entry)
+    return structured
+
+
+def _catalog_entry(
+    entry: dict[str, Any],
+    model_id: str,
+    endpoints: list[Any],
+    zdr: dict[str, bool],
+    *,
+    requested: str,
+    privacy: Privacy,
+) -> ModelInfo:
+    zdr_available = model_id == requested and requested in zdr
+    structured = _structured(entry)
+    match privacy:
+        case Privacy.ZDR:
+            structured = structured and zdr_available and zdr[requested]
+        case Privacy.STANDARD | Privacy.NO_TRAINING:
+            pass
+        case _:
+            assert_never(privacy)
+    context_length = entry.get("context_length")
+    return ModelInfo(
+        provider=Provider.OPENROUTER,
+        model=model_id,
+        name=_nonblank_string(entry.get("name")),
+        context_length=(
+            context_length if type(context_length) is int and context_length > 0 else None
+        ),
+        pricing=_pricing(entry.get("pricing")),
+        request_kinds=frozenset(
+            kind for kind, (path, _) in _KIND_ROUTES.items() if path in endpoints
+        ),
+        structured_output=structured,
+        zdr_available=zdr_available,
+    )
+
+
+def _endpoint_paths(entry: dict[str, Any]) -> list[Any] | None:
+    endpoints = entry.get("endpoints")
+    if not isinstance(endpoints, list):
+        return None
+    return [path for path in endpoints if isinstance(path, str)]
+
+
+def model_info(
+    http_client: httpx.Client | None, model: str, timeout: float, *, privacy: Privacy
+) -> ModelInfo:
+    if any(segment in ("", ".", "..") for segment in model.split("/")):
+        raise CamlockError(ErrorCode.INVALID_TASK)
+    response: tuple[dict[str, Any], int] | CamlockError
+    try:
+        response = _request(http_client, None, "GET", f"v1/model/{model}", timeout)
+    except CamlockError as error:
+        response = error
+    if isinstance(response, CamlockError):
+        if response.status_code == 404:
+            raise CamlockError(ErrorCode.INVALID_TASK, status_code=404)
+        raise response
+    result, status = response
+    data = result.get("data")
+    model_id = _nonblank_string(data.get("id")) if isinstance(data, dict) else None
+    if not isinstance(data, dict) or model_id is None:
+        raise CamlockError(ErrorCode.INVALID_RESPONSE, status_code=status)
+    zdr = _zdr_endpoints(http_client, timeout)
+    endpoints = _endpoint_paths(data) or []
+    return _catalog_entry(data, model_id, endpoints, zdr, requested=model, privacy=privacy)
+
+
+def list_models(
+    http_client: httpx.Client | None, kind: RequestKind, privacy: Privacy, timeout: float
+) -> tuple[ModelInfo, ...]:
+    match privacy:
+        case Privacy.NO_TRAINING:
+            raise CamlockError(ErrorCode.INVALID_REQUEST)
+        case Privacy.STANDARD | Privacy.ZDR:
+            zdr_only = privacy is Privacy.ZDR
+        case _:
+            assert_never(privacy)
+    path, modality = _KIND_ROUTES[kind]
+    result, status = _request(
+        http_client, None, "GET", "v1/models", timeout, params={"output_modalities": modality}
+    )
+    entries: list[tuple[dict[str, Any], str, list[Any]]] = []
+    for entry in _data_list(result, status):
+        model_id = _nonblank_string(entry.get("id")) if isinstance(entry, dict) else None
+        endpoints = _endpoint_paths(entry) if model_id is not None else None
+        if model_id is not None and endpoints is not None and path in endpoints:
+            entries.append((entry, model_id, endpoints))
+    zdr = _zdr_endpoints(http_client, timeout)
+    models = (
+        _catalog_entry(entry, model_id, endpoints, zdr, requested=model_id, privacy=privacy)
+        for entry, model_id, endpoints in entries
+    )
+    return tuple(info for info in models if not zdr_only or info.zdr_available)
 
 
 def _response_model(result: dict[str, Any], status: int) -> str:
@@ -254,6 +457,22 @@ def _usage(
     )
 
 
+def _routing(privacy: Privacy, *, require_parameters: bool = False) -> dict[str, Any] | None:
+    provider: dict[str, Any] = {}
+    if require_parameters:
+        provider["require_parameters"] = True
+    match privacy:
+        case Privacy.NO_TRAINING:
+            provider["data_collection"] = "deny"
+        case Privacy.ZDR:
+            provider["zdr"] = True
+        case Privacy.STANDARD:
+            pass
+        case _:
+            assert_never(privacy)
+    return provider or None
+
+
 def complete(
     http_client: httpx.Client | None,
     api_key: str,
@@ -262,6 +481,7 @@ def complete(
     schema: "PreparedSchema | None",
     timeout: float,
     *,
+    privacy: Privacy,
     reasoning_effort: ReasoningEffort | None = None,
     max_tokens: int | None = None,
 ) -> Completion:
@@ -275,7 +495,8 @@ def complete(
             "type": "json_schema",
             "json_schema": {"name": "camlock_response", "strict": True, "schema": schema.wire},
         }
-        payload["provider"] = {"require_parameters": True}
+    if (routing := _routing(privacy, require_parameters=schema is not None)) is not None:
+        payload["provider"] = routing
     result, status = _request(
         http_client, api_key, "POST", "v1/chat/completions", timeout, payload=payload
     )
@@ -315,8 +536,10 @@ def decide(
     state: str,
     questions: dict[str, str],
     timeout: float,
+    *,
+    privacy: Privacy,
 ) -> Decision:
-    payload = {
+    payload: dict[str, Any] = {
         "model": model,
         "state": state,
         "questions": {
@@ -324,6 +547,8 @@ def decide(
             for name, instructions in questions.items()
         },
     }
+    if (routing := _routing(privacy)) is not None:
+        payload["provider"] = routing
     result, status = _request(
         http_client, api_key, "POST", "alpha/decisions", timeout, payload=payload
     )
@@ -371,14 +596,18 @@ def choose(
     instructions: str,
     options: dict[str, str],
     timeout: float,
+    *,
+    privacy: Privacy,
 ) -> Choice:
-    payload = {
+    payload: dict[str, Any] = {
         "model": model,
         "state": state,
         "questions": {
             "choice": {"type": "choice", "instructions": instructions, "criteria": options}
         },
     }
+    if (routing := _routing(privacy)) is not None:
+        payload["provider"] = routing
     result, status = _request(
         http_client, api_key, "POST", "alpha/decisions", timeout, payload=payload
     )
@@ -441,6 +670,7 @@ def embed(
     texts: list[str],
     timeout: float,
     *,
+    privacy: Privacy,
     dimensions: int | None,
     input_type: str | None,
 ) -> Embeddings:
@@ -449,6 +679,8 @@ def embed(
         payload["dimensions"] = dimensions
     if input_type is not None:
         payload["input_type"] = input_type
+    if (routing := _routing(privacy)) is not None:
+        payload["provider"] = routing
     result, status = _request(
         http_client, api_key, "POST", "v1/embeddings", timeout, payload=payload
     )
@@ -483,12 +715,15 @@ def rerank(
     documents: list[str],
     timeout: float,
     *,
+    privacy: Privacy,
     top_n: int | None,
 ) -> Ranking:
     limit = len(documents) if top_n is None else min(top_n, len(documents))
     payload: dict[str, Any] = {"model": model, "query": query, "documents": documents}
     if top_n is not None:
         payload["top_n"] = limit
+    if (routing := _routing(privacy)) is not None:
+        payload["provider"] = routing
     result, status = _request(http_client, api_key, "POST", "v1/rerank", timeout, payload=payload)
     actual_model = _response_model(result, status)
     results = _ranked_documents(result.get("results"), len(documents), limit, status)

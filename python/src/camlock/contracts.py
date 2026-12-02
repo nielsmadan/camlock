@@ -1,8 +1,9 @@
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from enum import StrEnum
+from decimal import Decimal
+from enum import Enum, StrEnum
 from types import MappingProxyType
-from typing import Any, Literal, Protocol, Self
+from typing import Any, Literal, Protocol, Self, TypeVar
 
 from .errors import CamlockError, ErrorCode
 
@@ -88,15 +89,37 @@ _DEFAULT_MODELS = MappingProxyType(
 )
 
 
+class Privacy(StrEnum):
+    STANDARD = "standard"
+    NO_TRAINING = "no_training"
+    ZDR = "zdr"
+
+
+_E = TypeVar("_E", bound=StrEnum)
+
+
+def _enum_member(enum_type: type[_E], value: object, error: ErrorCode) -> _E:
+    if isinstance(value, str) and (isinstance(value, enum_type) or not isinstance(value, Enum)):
+        try:
+            return enum_type(str.__str__(value))
+        except ValueError:
+            pass
+    raise CamlockError(error)
+
+
 @dataclass(frozen=True, slots=True)
 class Task:
     name: str
     model: ModelLevel | Mapping[Provider, str]
+    privacy: Privacy = Privacy.STANDARD
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not str.strip(self.name):
             raise CamlockError(ErrorCode.INVALID_TASK)
         object.__setattr__(self, "name", str.__str__(self.name))
+        object.__setattr__(
+            self, "privacy", _enum_member(Privacy, self.privacy, ErrorCode.INVALID_TASK)
+        )
         if isinstance(self.model, ModelLevel):
             return
         if not isinstance(self.model, Mapping):
@@ -120,7 +143,7 @@ class Task:
 
     def __hash__(self) -> int:
         model = self.model if isinstance(self.model, ModelLevel) else frozenset(self.model.items())
-        return hash((self.name, model))
+        return hash((self.name, model, self.privacy))
 
     def resolve_model(self, provider: Provider) -> str:
         if not isinstance(provider, Provider):
@@ -151,6 +174,13 @@ class ReasoningEffort(StrEnum):
     HIGH = "high"
     XHIGH = "xhigh"
     MAX = "max"
+
+
+class RequestKind(StrEnum):
+    COMPLETION = "completion"
+    DECISION = "decision"
+    EMBEDDING = "embedding"
+    RERANK = "rerank"
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,6 +250,37 @@ class Ranking:
 class ConnectionStatus:
     settings: Settings | None
     key_available: bool
+
+
+@dataclass(frozen=True, slots=True)
+class KeyStatus:
+    provider: Provider
+    limit: float | None
+    remaining: float | None
+    limit_reset: str | None
+    usage: float | None
+    expires_at: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ModelPricing:
+    prompt: Decimal | None
+    completion: Decimal | None
+    request: Decimal | None
+    input_cache_read: Decimal | None
+    input_cache_write: Decimal | None
+
+
+@dataclass(frozen=True, slots=True)
+class ModelInfo:
+    provider: Provider
+    model: str
+    name: str | None
+    context_length: int | None
+    pricing: ModelPricing
+    request_kinds: frozenset[RequestKind]
+    structured_output: bool
+    zdr_available: bool
 
 
 class KeyStore(Protocol):

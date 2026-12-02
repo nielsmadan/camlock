@@ -32,6 +32,10 @@ and the quoted line it rests on:
 | Usage fields and whether cost is reported (often it is not, so it stays `None`) | `Usage` |
 | Error body shape, status codes, `Retry-After` on 429/503 | error mapping, `retry_after` |
 | Current small, standard and large models | `_DEFAULT_MODELS` |
+| Key budget: the key's own limit, remaining, reset and usage, and whether it needs a special key type | `key_status` |
+| Public model catalog: one-model and per-kind listing endpoints, pricing units, context length, structured output flag, and whether they need a key | `model_info`/`list_models` |
+| Privacy routing: per-request no-training and zero-data-retention controls, and the error for a policy miss | `Task.privacy`, `privacy_unavailable` |
+| Public list of zero-data-retention models or endpoints, if any | `ModelInfo.zdr_available`, `list_models(privacy=...)` |
 
 Then ask the user, in one round, only what the docs cannot settle:
 - the three default models;
@@ -50,14 +54,20 @@ Otherwise make a separate `chore:` commit that changes no behaviour and no fixtu
 1. Move the transport out of `_openrouter.py` into a shared private module (for example
    `_http.py`): `_request`, `_read_body`, the 16 MiB body cap, timeout and exception handling,
    `_retry_after`, `_token_count`, `_finite_float`, `_nonnegative_float` and `_usage`.
-   Parameterise it by base URL, headers and an error-mapping callback. Keep its guarantees exactly: `trust_env=False`, `auth=None`,
-   `follow_redirects=False`, `Accept-Encoding: identity` with other encodings rejected
-   unread, a borrowed `http_client` never closed, and a default client always closed.
+   Parameterise it by base URL, headers and an error-mapping callback. Keep its guarantees
+   exactly: `trust_env=False`, `auth=None`, `follow_redirects=False`, `Accept-Encoding:
+   identity` with other encodings rejected unread, a borrowed `http_client` never closed, a
+   default client always closed, the path and `params` built inside the guarded block (a
+   URL that cannot be built is `invalid_request`), and, when `api_key` is `None`, no
+   `Authorization` header and `key_rejected`, `forbidden` or `credits_required` remapped to
+   `provider_error`.
 2. Dispatch in `Client` with a `Provider` to adapter mapping. Each adapter exposes
    `verify_key(http_client, key)` and `complete(...)` with the current `_openrouter.complete`
-   signature, plus `decide`, `choose`, `embed` and `rerank`, each with its current
-   `_openrouter` signature. A provider without one of them rejects it with `invalid_request`
-   instead of leaving it out.
+   signature, plus `key_status`, `model_info`, `list_models`, `decide`, `choose`, `embed`
+   and `rerank`, each with its current `_openrouter` signature, and takes the `privacy`
+   keyword on the request functions (Step 4 says when to reject a level). A provider
+   without one of them rejects it with `invalid_request` instead of leaving it out. The
+   catalog calls take a `Provider`, not `Settings`.
 3. Fix `Client._selected_key`: it reads `providers()[0].env_var`. Look the env var up by
    `settings.provider` instead.
 4. Run `timeout 300 just check`. The test count is unchanged and green.
@@ -92,6 +102,13 @@ Mirror `_openrouter.py` section by section:
 - `decide`, `choose`, `embed` and `rerank`: implement each against the provider's endpoint, or
   reject it explicitly with `invalid_request` before any network access. Do not leave one
   silently routed to OpenRouter.
+- `key_status`, `model_info` and `list_models`: implement each, or reject it explicitly with
+  `invalid_request` before any network access. Fill `KeyStatus` and `ModelInfo` from the
+  provider's own fields and keep every path, field name and filter value in the adapter;
+  the public types stay provider-neutral. Catalog calls never read or send a key.
+- Privacy: map each `Privacy` level to the provider's routing control, or reject a level the
+  provider cannot enforce with `invalid_request` before sending. Never send a request at a
+  weaker level than the task asks for, and map a policy miss to `privacy_unavailable`.
 
 Invariants the existing tests enforce, so the new tests must enforce them too:
 - Raise `CamlockError` outside `except` blocks (the `except ...: pass`, then raise, pattern),
@@ -113,12 +130,15 @@ Invariants the existing tests enforce, so the new tests must enforce them too:
 ### Step 6: Shared contract and tests
 
 - `spec/fixtures/<provider>.json`: mirror `openrouter.json`'s sections (`key_checks`,
-  `http_errors`, `embedded_errors` if the provider has them, `completion_choices`,
-  `completion_responses`, `request_options`, `usage`, `structured`). Use synthetic model IDs,
+  `key_status_responses`, `model_info_responses`, `model_list_responses`, `http_errors`,
+  `embedded_errors` if the provider has them, `completion_choices`, `completion_responses`,
+  `request_options`, `usage`, `decision_responses`, `choice_responses`,
+  `embedding_responses`, `rerank_responses`, `structured`). Use synthetic model IDs,
   and put `synthetic-sensitive-key` in error bodies to prove non-disclosure.
 - `spec/fixtures/contracts.json`: add valid settings for the new provider.
-- `spec/README.md`: give the connection test and completion details for each provider, and
-  add a column for the provider in the model table.
+- `spec/README.md`: give the connection test, key status, privacy routing, model catalog and
+  completion details for each provider, and add a column for the provider in the model and
+  privacy tables.
 - `python/tests/test_<provider>.py`: drive it from the new fixture, mirroring
   `test_client.py`. Move shared helpers (`MemoryStore`, `_safe_error`, `_no_request`) to
   `tests/conftest.py` rather than copying them.

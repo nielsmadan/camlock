@@ -14,13 +14,19 @@ from .contracts import (
     CredentialSource,
     Decision,
     Embeddings,
+    KeyStatus,
     KeyStore,
     Message,
+    ModelInfo,
     ModelLevel,
+    Privacy,
+    Provider,
     Ranking,
     ReasoningEffort,
+    RequestKind,
     Settings,
     Task,
+    _enum_member,
     build_task_registry,
     providers,
 )
@@ -32,6 +38,15 @@ _QUESTION_KEY = re.compile(r"[A-Za-z0-9_-]{1,64}")
 def _validate_settings(settings: object) -> None:
     if not isinstance(settings, Settings):
         raise CamlockError(ErrorCode.INVALID_SETTINGS)
+
+
+def _validate_provider(provider: object) -> None:
+    if not isinstance(provider, Provider):
+        raise CamlockError(ErrorCode.INVALID_REQUEST)
+
+
+def _request_kind(value: object) -> RequestKind:
+    return _enum_member(RequestKind, value, ErrorCode.INVALID_REQUEST)
 
 
 def _validate_timeout(timeout: object) -> None:
@@ -170,6 +185,32 @@ class Client:
         key = _require_key(self._selected_key(settings) if api_key is None else api_key)
         _openrouter.verify_key(self._http_client, key)
 
+    def key_status(self, settings: Settings) -> KeyStatus:
+        _validate_settings(settings)
+        key = _require_key(self._selected_key(settings))
+        return _openrouter.key_status(self._http_client, key)
+
+    def model_info(self, provider: Provider, task: str, *, timeout: float = 10.0) -> ModelInfo:
+        _validate_provider(provider)
+        registered = self._require_task(task)
+        _validate_timeout(timeout)
+        model = registered.resolve_model(provider)
+        return _openrouter.model_info(self._http_client, model, timeout, privacy=registered.privacy)
+
+    def list_models(
+        self,
+        provider: Provider,
+        kind: RequestKind | str,
+        *,
+        privacy: Privacy | str = Privacy.STANDARD,
+        timeout: float = 30.0,
+    ) -> tuple[ModelInfo, ...]:
+        _validate_provider(provider)
+        request_kind = _request_kind(kind)
+        level = _enum_member(Privacy, privacy, ErrorCode.INVALID_REQUEST)
+        _validate_timeout(timeout)
+        return _openrouter.list_models(self._http_client, request_kind, level, timeout)
+
     def configure(self, settings: Settings, *, api_key: str | None = None) -> Settings:
         _validate_settings(settings)
         if settings.credential_source is CredentialSource.ENVIRONMENT:
@@ -219,6 +260,7 @@ class Client:
             payload,
             prepared,
             timeout,
+            privacy=registered.privacy,
             reasoning_effort=effort,
             max_tokens=max_tokens,
         )
@@ -233,13 +275,22 @@ class Client:
         timeout: float = 10.0,
     ) -> Decision:
         _validate_settings(settings)
-        model = self._require_model(settings, task)
+        registered = self._require_task(task, allow_size=False)
+        model = registered.resolve_model(settings.provider)
         _validate_timeout(timeout)
         if not isinstance(state, str):
             raise CamlockError(ErrorCode.INVALID_REQUEST)
         question_snapshot = _decision_questions(questions)
         key = _require_key(self._selected_key(settings))
-        return _openrouter.decide(self._http_client, key, model, state, question_snapshot, timeout)
+        return _openrouter.decide(
+            self._http_client,
+            key,
+            model,
+            state,
+            question_snapshot,
+            timeout,
+            privacy=registered.privacy,
+        )
 
     def choose(
         self,
@@ -252,7 +303,8 @@ class Client:
         timeout: float = 10.0,
     ) -> Choice:
         _validate_settings(settings)
-        model = self._require_model(settings, task)
+        registered = self._require_task(task, allow_size=False)
+        model = registered.resolve_model(settings.provider)
         _validate_timeout(timeout)
         if not isinstance(state, str):
             raise CamlockError(ErrorCode.INVALID_REQUEST)
@@ -260,7 +312,14 @@ class Client:
         option_snapshot = _choice_options(options)
         key = _require_key(self._selected_key(settings))
         return _openrouter.choose(
-            self._http_client, key, model, state, instructions, option_snapshot, timeout
+            self._http_client,
+            key,
+            model,
+            state,
+            instructions,
+            option_snapshot,
+            timeout,
+            privacy=registered.privacy,
         )
 
     def embed(
@@ -274,7 +333,8 @@ class Client:
         timeout: float = 60.0,
     ) -> Embeddings:
         _validate_settings(settings)
-        model = self._require_model(settings, task)
+        registered = self._require_task(task, allow_size=False)
+        model = registered.resolve_model(settings.provider)
         _validate_timeout(timeout)
         text_snapshot = _text_snapshot(texts)
         size = _embedding_dimensions(dimensions)
@@ -287,6 +347,7 @@ class Client:
             model,
             text_snapshot,
             timeout,
+            privacy=registered.privacy,
             dimensions=size,
             input_type=input_type,
         )
@@ -302,28 +363,32 @@ class Client:
         timeout: float = 30.0,
     ) -> Ranking:
         _validate_settings(settings)
-        model = self._require_model(settings, task)
+        registered = self._require_task(task, allow_size=False)
+        model = registered.resolve_model(settings.provider)
         _validate_timeout(timeout)
         _nonblank(query)
         document_snapshot = _text_snapshot(documents)
         limit = _positive_int(top_n)
         key = _require_key(self._selected_key(settings))
         return _openrouter.rerank(
-            self._http_client, key, model, query, document_snapshot, timeout, top_n=limit
+            self._http_client,
+            key,
+            model,
+            query,
+            document_snapshot,
+            timeout,
+            privacy=registered.privacy,
+            top_n=limit,
         )
 
-    def _require_model(self, settings: Settings, name: str) -> str:
-        task = self._require_task(name)
-        if isinstance(task.model, ModelLevel):
-            raise CamlockError(ErrorCode.INVALID_TASK)
-        return task.resolve_model(settings.provider)
-
-    def _require_task(self, name: str) -> Task:
+    def _require_task(self, name: str, *, allow_size: bool = True) -> Task:
         if not isinstance(name, str) or not name.strip():
             raise CamlockError(ErrorCode.INVALID_TASK)
         task = self._tasks.get(name)
         if task is None:
             raise CamlockError(ErrorCode.UNKNOWN_TASK)
+        if not allow_size and isinstance(task.model, ModelLevel):
+            raise CamlockError(ErrorCode.INVALID_TASK)
         return task
 
     def _require_store(self) -> KeyStore:

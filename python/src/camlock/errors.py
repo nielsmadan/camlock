@@ -20,6 +20,7 @@ class ErrorCode(StrEnum):
     NETWORK_ERROR = "network_error"
     TIMEOUT = "timeout"
     PROVIDER_ERROR = "provider_error"
+    PRIVACY_UNAVAILABLE = "privacy_unavailable"
     INVALID_RESPONSE = "invalid_response"
     INCOMPLETE_RESPONSE = "incomplete_response"
     CONTENT_FILTERED = "content_filtered"
@@ -50,6 +51,9 @@ _MESSAGES = MappingProxyType(
         ErrorCode.NETWORK_ERROR: "Camlock could not reach OpenRouter.",
         ErrorCode.TIMEOUT: "The OpenRouter request or structured output validation timed out.",
         ErrorCode.PROVIDER_ERROR: "OpenRouter could not complete the request.",
+        ErrorCode.PRIVACY_UNAVAILABLE: (
+            "No provider endpoint for this model meets the required privacy settings."
+        ),
         ErrorCode.INVALID_RESPONSE: "OpenRouter returned an invalid response.",
         ErrorCode.INCOMPLETE_RESPONSE: "OpenRouter returned an incomplete completion.",
         ErrorCode.CONTENT_FILTERED: "The provider filtered the response.",

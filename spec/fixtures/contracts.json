@@ -47,6 +47,20 @@
       }
     ]
   },
+  "task_privacy": {
+    "valid": [
+      {"name": "default", "expected": "standard"},
+      {"name": "standard", "privacy": "standard", "expected": "standard"},
+      {"name": "no_training", "privacy": "no_training", "expected": "no_training"},
+      {"name": "zdr", "privacy": "zdr", "expected": "zdr"}
+    ],
+    "invalid": [
+      {"name": "unknown", "privacy": "private", "error": "invalid_task"},
+      {"name": "boolean", "privacy": true, "error": "invalid_task"},
+      {"name": "null", "privacy": null, "error": "invalid_task"},
+      {"name": "integer", "privacy": 1, "error": "invalid_task"}
+    ]
+  },
   "level_models": [
     {"provider": "openrouter", "level": "small", "expected": "openai/gpt-5.6-luna"},
     {"provider": "openrouter", "level": "standard", "expected": "openai/gpt-5.6-terra"},

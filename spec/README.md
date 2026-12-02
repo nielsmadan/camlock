@@ -29,6 +29,29 @@ sending a credential with invalid characters. Dedicated key setup tests the
 candidate before writing it to the host's store. The host saves the selected
 settings.
 
+## Key status
+
+`key_status` uses the selected credential and sends `GET /api/v1/key` with
+the same 10-second timeout as the connection test. The response must have a
+`data` object and a boolean `is_management_key`. A management key raises
+`management_key`. `test_connection` continues to return no value on success.
+
+| Field | Meaning |
+| --- | --- |
+| `provider` | Provider that issued the selected key. |
+| `limit` | Spending limit on the key, in US dollars. |
+| `remaining` | Amount left under this key's own limit, in US dollars, read from `limit_remaining`. It is not an account balance. |
+| `limit_reset` | Provider's interval label for the reset, such as `daily`. The label is opaque; Camlock does not interpret it. An absent value means none was reported. |
+| `usage` | Total spend on the key, in US dollars. |
+| `expires_at` | Expiry timestamp as reported by the provider. An absent value means the key has no expiry. |
+
+Camlock reports missing or malformed optional fields as absent. Amounts must
+be finite, nonnegative numbers, except that a finite negative `limit_remaining`
+(an overspent key) reports `remaining` as `0.0`, which differs from absent. The reset interval and expiry must be nonblank
+strings. A key with no spending limit reports both `limit` and `remaining` as
+absent. Checking the account credit balance via `GET /api/v1/credits` requires
+a management key, which Camlock rejects.
+
 ## Model selection
 
 Each task has a unique nonblank name and chooses one model policy. A size uses
@@ -43,6 +66,31 @@ ID and raises `invalid_task` for a size, before any key lookup or request.
 | `small` | `openai/gpt-5.6-luna` |
 | `standard` | `openai/gpt-5.6-terra` |
 | `large` | `openai/gpt-5.6-sol` |
+
+## Privacy
+
+Each task has a privacy level. The level defaults to `standard` and applies to
+`complete`, `decide`, `choose`, `embed`, and `rerank`. OpenRouter routing adds
+the task's constraint to the account's own privacy settings.
+
+| Level | OpenRouter routing |
+| --- | --- |
+| `standard` | Adds no provider routing fields. |
+| `no_training` | Sets `provider.data_collection` to `"deny"`, which excludes providers that may store data. |
+| `zdr` | Sets `provider.zdr` to `true`. |
+
+With `zdr`, OpenRouter also treats Safety Retention endpoints as eligible
+unless the account's privacy settings are "ZDR only". Those endpoints may
+retain prompts and responses to prevent abuse, never for training. Camlock
+never weakens the account's settings.
+
+Structured completions include `require_parameters: true` in the same
+`provider` object. Key checks carry no task routing fields. An HTTP 404 with
+`error.metadata.failed_routing_step` equal to `"Filter by Data Policy"` raises
+`privacy_unavailable`; the same body inside a 200 envelope whose embedded
+`error.code` is 404 does too. Every other response keeps its usual mapping,
+including 404s with a different or non-string step. The account's privacy settings can cause this failure
+at any task level, including `standard`.
 
 ## Completion
 
@@ -192,6 +240,98 @@ types and options differ per model, and `complete(schema=...)` already covers
 text-to-structured-data. Revisit it when a host has a recurring PDF or image
 workflow.
 
+## Model catalog
+
+`model_info` and `list_models` read OpenRouter's public model catalog. They take
+a provider instead of settings, send no `Authorization` header, never read a
+key, and work before setup. A call makes two requests (fewer in the cases below), and its timeout (10
+seconds for `model_info`, 30 for `list_models`) applies to each request
+separately, for each of the connect, read, write, and connection pool
+operations.
+
+`model_info` resolves the registered task's model, sizes included, and sends
+`GET /api/v1/model/{model}` with the model ID percent-encoded except for `/`,
+`:`, and `~`. A model ID with an empty, `.`, or `..` path segment raises
+`invalid_task` before any request, and one that cannot form a URL raises
+`invalid_request`. A 404 raises `invalid_task` with status 404, because the
+task names a model the catalog does not have, and Camlock skips the second
+request. The response `data` must be an object with a nonblank string `id`, or
+the call raises `invalid_response`. `ModelInfo.model` is that reported ID.
+OpenRouter answers a variant such as `:online` or `:nitro` with its base model,
+so a variant lookup describes the base model: its pricing and capabilities
+exclude variant surcharges such as `:online` web search.
+
+`list_models` takes a request kind, as a `RequestKind` or its string value, and
+sends `GET /api/v1/models` with the kind's `output_modalities`:
+
+| Kind | Methods | `output_modalities` | Required endpoint |
+| --- | --- | --- | --- |
+| `completion` | `complete` | `text` | `/api/v1/chat/completions` |
+| `decision` | `decide`, `choose` | `decisions` | `/api/alpha/decisions` |
+| `embedding` | `embed` | `embeddings` | `/api/v1/embeddings` |
+| `rerank` | `rerank` | `rerank` | `/api/v1/rerank` |
+
+The response `data` must be a list, or the call raises `invalid_response`.
+Camlock keeps the entries whose `endpoints` list contains the kind's endpoint,
+in OpenRouter's order. It skips an entry that is not an object, lacks a
+nonblank string `id`, or lacks an `endpoints` list.
+
+| Field | Meaning |
+| --- | --- |
+| `provider` | Provider whose catalog describes the model. |
+| `model` | Model ID as the catalog reports it. |
+| `name` | Display name, a nonblank string. |
+| `context_length` | Context window in tokens, a positive integer. |
+| `pricing` | Model-level prices, described below. |
+| `request_kinds` | Kinds whose endpoint appears among the string items of `endpoints`. Other endpoints are ignored. |
+| `structured_output` | `supported_parameters` is a list containing `structured_outputs`. |
+| `zdr_available` | The model has a strict zero-data-retention endpoint, described below. |
+
+`pricing` holds `prompt` and `completion` in US dollars per input and output
+token, `request` per request, and `input_cache_read` and `input_cache_write`
+per cached input token read and written. Camlock reads each from a string that
+fully matches `[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?` in ASCII, as an exact
+decimal whose adjusted exponent lies between -30 and 30. Any other value is
+absent, including JSON numbers, signs, padding, `NaN`, `Infinity`, and the
+router sentinel `-1`. Tiered `overrides` and other price keys are not reported.
+
+Metadata fields are lenient: a missing or malformed name, context length,
+price, endpoint list, or parameter list is reported as absent, empty, or false.
+The body itself is not: duplicate object keys, `NaN`, or a number outside the
+float range anywhere in a response raises `invalid_response`.
+
+Both calls also send `GET /api/v1/endpoints/zdr`, OpenRouter's public list of
+zero-data-retention endpoints. Each `model_info` call downloads the whole list,
+about 1 MB, and each `list_models` call downloads it once. Its `data` must be a
+list, or the call raises `invalid_response`. Camlock skips entries without a
+string `model_id` and counts only those with `safety_retention` exactly
+`false`, so a model whose listed endpoints all have Safety Retention reports
+`zdr_available` false. `zdr_available` is true only when the requested ID
+appears exactly as a `model_id` and the catalog reported that same ID, so
+variants, case variants, and aliases the list does not name report false. Both
+rules err toward false, because a host uses the flag to keep sensitive text
+away from endpoints that might retain it. The list previews routing; it is not a guarantee, and a `zdr` task can still raise
+`privacy_unavailable`. A failed ZDR request fails the call with its own error;
+a 404 there is `provider_error`.
+
+`list_models` takes `privacy` as a `Privacy` or its string value: `standard`
+returns every matching model and `zdr` only those with `zdr_available`.
+`no_training` raises `invalid_request` before any request, because no public
+data confirms which endpoints do not train. `model_info` uses the task's own
+privacy. In a ZDR-scoped call, `list_models` with `zdr` or `model_info` for a
+`zdr` task, `structured_output` also requires a counted ZDR endpoint whose own
+`supported_parameters` lists `structured_outputs`. Prices stay model-level; a
+ZDR endpoint can cost more than the model's listed price.
+
+Without a key, a response that would map to `key_rejected`, `forbidden`, or
+`credits_required` raises `provider_error` with the status kept. Other
+responses map as for any request. `model_info` checks the provider (a
+non-`Provider` raises `invalid_request`), the task name and registration, the
+timeout, and then the model ID's path segments. `list_models` checks the
+provider, the kind, the privacy, and the timeout, each raising
+`invalid_request`. An enum other than the expected one is rejected even when
+its value matches.
+
 ## Request failures
 
 Failures expose a stable error code and, when available, the HTTP status.
@@ -201,20 +341,33 @@ the error code from the HTTP status.
 An HTTP error response with a `Retry-After` header holding a non-negative number
 of seconds also exposes that delay. Camlock ignores the HTTP-date form.
 Errors omit credentials, request text, and raw provider responses.
-Key checks, completions, decisions, choices, embeddings, and rankings accept
-response bodies up to 16 MiB with identity encoding.
+See [`privacy_unavailable` under Privacy](#privacy) for the data-policy error.
+Key checks, key status, catalog lookups, completions, decisions, choices,
+embeddings, and rankings accept response bodies up to 16 MiB with identity
+encoding.
 
 ## Conformance fixtures
 
 [Contract fixtures](fixtures/contracts.json) contain supported settings,
-invalid settings with expected error codes, and representative model policies.
+invalid settings with expected error codes, representative model policies, and
+valid and invalid task privacy values under `task_privacy`.
 The pinned model ID in the fixtures is synthetic.
 The OpenRouter fixtures pair synthetic provider responses with expected
-results, errors, or retry delays. They cover completion request options,
+results, errors, or retry delays. They cover key budgets and key errors under
+`key_status_responses`, completion request options, privacy routing errors,
 usage objects, binary decision answers, choice answers, embedding responses,
-and rerank responses.
+rerank responses, model lookups under `model_info_responses`, and model lists
+under `model_list_responses`.
 A case may carry `arguments`, keyword arguments merged over the test's defaults,
 and either `error` (with an optional `retry_after`) or `expected`, the result
-fields without `provider`, including `usage` as a field mapping or `null`. The
+fields without `provider`, including `usage` as a field mapping or `null`.
+A catalog case instead carries `responses`, keyed by request (`model` or
+`list`, and `zdr`), each with a `status`, optional `headers`, and a `body` or
+`content`; a request missing from `responses` must not be sent, and requests
+are matched by path, not by order. Its `arguments` give the task's `model` and
+`privacy` for `model_info` or the `kind` and `privacy` for `list_models`, as
+string values, and `status` beside `error` is the error's HTTP status or `null`.
+`expected` is one model or, for `list_models`, a list of them, with prices as
+decimal strings and `request_kinds` as a list of kind values. The
 source test suite reads these fixtures. The installed-package check exercises
 both artifacts independently. [OpenRouter fixtures](fixtures/openrouter.json)
