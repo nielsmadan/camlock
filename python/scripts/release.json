@@ -3,32 +3,19 @@
   "branch": "main",
   "initial_version": "0.1.0",
   "sign": true,
+  "changelog": "python/CHANGELOG.md",
   "tag_prefix": "python-v",
   "history_paths": ["python", "spec"],
-  "tools": ["git", "just", "uv", "uvx"],
+  "tools": ["git", "just", "uv"],
   "preflight": [
     ["just", "check"],
     ["just", "check-package"]
   ],
   "stages": [
     {
-      "files": ["python/pyproject.toml", "python/uv.lock", "python/CHANGELOG.md"],
+      "files": ["python/pyproject.toml", "python/uv.lock"],
       "commands": [
-        ["uv", "version", "{version}", "--no-sync", "--directory", "python"],
-        [
-          "uvx",
-          "git-cliff@2.13.1",
-          "--config",
-          "python/cliff.toml",
-          "--include-path",
-          "python/**",
-          "--include-path",
-          "spec/**",
-          "--tag",
-          "{tag}",
-          "-o",
-          "python/CHANGELOG.md"
-        ]
+        ["uv", "version", "{version}", "--no-sync", "--directory", "python"]
       ],
       "checks": [["just", "check-package"]],
       "message": "chore: release Python {version}"

@@ -1,5 +1,4 @@
 export UV_CACHE_DIR := justfile_directory() / ".cache" / "uv"
-export UV_TOOL_DIR := justfile_directory() / ".cache" / "uv-tools"
 
 default: check
 
@@ -30,6 +29,3 @@ check-package *args:
 [positional-arguments]
 release *args:
     @LEFTHOOK=0 curtains --config python/scripts/release.json "$@"
-
-changelog:
-    uvx git-cliff@2.13.1 --config python/cliff.toml --include-path "python/**" --include-path "spec/**" -o python/CHANGELOG.md

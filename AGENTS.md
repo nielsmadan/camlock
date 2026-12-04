@@ -18,10 +18,12 @@ contract and synthetic fixtures live in `spec/`; the Python package lives in `py
 ## Releases
 
 `just release` runs `just check` and `just check-package`, sets the version with
-`uv version`, regenerates `python/CHANGELOG.md` with git-cliff, commits
+`uv version`, adds the release's entry to the top of `python/CHANGELOG.md` (`just release
+--dry-run` prints it; earlier entries are never rewritten), commits
 `chore: release Python X.Y.Z` and pushes the branch and signed tag together. The tag starts
 `release-python.yml`, which runs the same `just` recipes on the exact tagged commit, publishes
-to PyPI with trusted publishing and then creates the GitHub release. CI runs those recipes on
+to PyPI with trusted publishing and then creates the GitHub release, whose notes are the
+version's changelog entry (`curtains ci notes`) plus a compare link. CI runs those recipes on
 every push to main, so a release tag is never the first run of a check.
 
 ## Conventions
