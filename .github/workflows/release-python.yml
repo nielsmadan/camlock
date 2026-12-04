@@ -75,17 +75,11 @@ jobs:
           UV_PYTHON: "3.11"
         run: timeout 300 just check
 
-      - name: Build the sdist, then the wheel from it
-        working-directory: release-source/python
-        run: |
-          uv build --sdist --out-dir dist
-          uv build --wheel --out-dir dist dist/camlock-*.tar.gz
-
-      - name: Check the distributions that will be published
+      - name: Build and check the distributions that will be published
         working-directory: release-source
         env:
           UV_PYTHON: "3.11"
-        run: timeout 300 just check-package --dist "$PWD/python/dist"
+        run: timeout 600 just --justfile ../Justfile --working-directory . check-dist
 
       - name: Assemble the release bundle
         working-directory: release-source

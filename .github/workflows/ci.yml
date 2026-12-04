@@ -34,3 +34,4 @@ jobs:
       - uses: extractions/setup-just@v4.0.0
       - run: timeout 300 just check
       - run: timeout 300 just check-package
+      - run: timeout 600 just check-dist

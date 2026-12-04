@@ -26,6 +26,14 @@ check: check-static
 check-package *args:
     uv run --locked python scripts/package_check.py "$@"
 
+# Build the sdist, then the wheel from it, and check them as the release workflow does.
+[working-directory: "python"]
+check-dist:
+    rm -rf dist
+    uv build --sdist --out-dir dist
+    uv build --wheel --out-dir dist dist/camlock-*.tar.gz
+    uv run --locked python scripts/package_check.py --dist "$PWD/dist"
+
 [positional-arguments]
 release *args:
     @LEFTHOOK=0 curtains --config python/scripts/release.json "$@"

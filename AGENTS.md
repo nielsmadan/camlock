@@ -14,6 +14,8 @@ contract and synthetic fixtures live in `spec/`; the Python package lives in `py
 - `just check-package`: build the wheel and sdist, install each in a fresh environment and run
   the typed probe and CLI example against them. `--dist DIR` checks prebuilt distributions
   instead; the release workflow uses it on the files it uploads.
+- `just check-dist`: build the sdist, then the wheel from it, and run `check-package --dist` on
+  them. The release workflow and CI both run it.
 - `just release [patch|minor|major|VERSION] [--dry-run]`: release the Python package with
   Curtaincall's `curtains` from `python/scripts/release.json`. Tags are `python-vX.Y.Z`.
 
