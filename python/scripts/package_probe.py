@@ -23,6 +23,12 @@ import httpx
 
 import camlock
 from camlock import (
+    BatchCounts,
+    BatchJob,
+    BatchRequest,
+    BatchResult,
+    BatchResultsPage,
+    BatchStatus,
     CamlockError,
     Choice,
     Client,
@@ -450,6 +456,155 @@ def check_schema_worker() -> None:
         assert run_worker.call_count == 1
 
 
+def check_batch() -> None:
+    model = "example/batch-model"
+    batch_id = "batch_probe"
+    valid_text = json.dumps({"label": {"category": "billing", "reason": "Duplicate charge"}})
+    schema = {
+        "type": "object",
+        "properties": {
+            "label": {
+                "type": "object",
+                "properties": {"category": {"type": "string"}, "reason": {"type": "string"}},
+                "required": ["category", "reason"],
+                "additionalProperties": False,
+            }
+        },
+        "required": ["label"],
+        "additionalProperties": False,
+    }
+    steps: list[tuple[str, str]] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        assert request.headers["Authorization"] == f"Bearer {ENV_KEY}"
+        steps.append((request.method, request.url.path))
+        if request.method == "POST" and request.url.path == "/api/v1/batches":
+            payload = json.loads(request.content)
+            assert list(payload) == ["endpoint", "model", "requests"]
+            assert payload["endpoint"] == "/v1/chat/completions"
+            assert payload["model"] == model
+            assert "provider" not in payload
+            (entry,) = payload["requests"]
+            assert entry["custom_id"] == "invoice-1"
+            assert entry["body"]["response_format"]["json_schema"]["schema"] == schema
+            return httpx.Response(202, json={"id": batch_id, "status": "validating"})
+        if request.method == "GET" and request.url.path == f"/api/v1/batches/{batch_id}":
+            return httpx.Response(
+                200,
+                json={
+                    "id": batch_id,
+                    "status": "completed",
+                    "model": model,
+                    "request_counts": {"total": 1, "completed": 1, "failed": 0},
+                    "created_at": 1700000000,
+                    "finalized_at": 1700000100,
+                },
+            )
+        if request.method == "GET" and request.url.path == f"/api/v1/batches/{batch_id}/results":
+            assert request.url.params.get("cursor") == "cursor-1"
+            assert request.url.params.get("limit") == "100"
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "custom_id": "invoice-1",
+                            "response": {
+                                "status_code": 200,
+                                "body": {
+                                    "model": "example/serving-batch-model",
+                                    "choices": [
+                                        {
+                                            "finish_reason": "stop",
+                                            "message": {
+                                                "role": "assistant",
+                                                "content": valid_text,
+                                            },
+                                        }
+                                    ],
+                                    "usage": {
+                                        "prompt_tokens": 12,
+                                        "completion_tokens": 7,
+                                        "cost": 0.0002,
+                                    },
+                                },
+                            },
+                            "error": None,
+                        },
+                        {
+                            "custom_id": "invoice-2",
+                            "response": None,
+                            "error": {"code": 500, "message": "synthetic provider failure"},
+                        },
+                    ],
+                    "has_more": False,
+                    "next_cursor": None,
+                },
+            )
+        if request.method == "POST" and request.url.path == f"/api/v1/batches/{batch_id}/cancel":
+            return httpx.Response(200, json={"id": batch_id, "status": "cancelling"})
+        if request.method == "DELETE" and request.url.path == f"/api/v1/batches/{batch_id}":
+            return httpx.Response(
+                200,
+                json={
+                    "id": batch_id,
+                    "object": "batch",
+                    "deletion": {
+                        "openrouter": "deleted",
+                        "upstream": {"provider": "OpenAI", "status": "unsupported"},
+                    },
+                },
+            )
+        raise AssertionError(f"Unexpected batch request to {request.url}")
+
+    settings = Settings(Provider.OPENROUTER, CredentialSource.ENVIRONMENT)
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client(
+            [Task("invoice-labels", {Provider.OPENROUTER: model})], http_client=transport
+        )
+        job = assert_type(
+            client.submit_batch(
+                settings,
+                "invoice-labels",
+                [BatchRequest("invoice-1", [Message("user", "Synthetic prompt")])],
+                schema=schema,
+            ),
+            BatchJob,
+        )
+        assert job.status is BatchStatus.PENDING
+        assert assert_type(job.id, str) == batch_id
+        status = assert_type(client.batch_status(settings, batch_id), BatchJob)
+        assert status.status is BatchStatus.COMPLETED
+        assert status.status.is_terminal
+        assert assert_type(status.counts, BatchCounts | None) is not None
+        assert status.counts is not None and status.counts.total == 1
+        page = assert_type(
+            client.batch_results(settings, batch_id, schema=schema, cursor="cursor-1", limit=100),
+            BatchResultsPage,
+        )
+        assert page.has_more is False
+        first, second = page.results
+        assert assert_type(first, BatchResult).id == "invoice-1"
+        assert first.error is None
+        assert first.completion is not None
+        assert first.completion.parsed == LABEL
+        assert first.completion.model == "example/serving-batch-model"
+        assert first.completion.usage == Usage(12, 7, None, 0.0002)
+        assert second.completion is None
+        assert second.error is ErrorCode.PROVIDER_ERROR
+        cancelling = assert_type(client.cancel_batch(settings, batch_id), BatchJob)
+        assert cancelling.status is BatchStatus.CANCELLING
+        assert not cancelling.status.is_terminal
+        client.delete_batch(settings, batch_id)
+    assert steps == [
+        ("POST", "/api/v1/batches"),
+        ("GET", f"/api/v1/batches/{batch_id}"),
+        ("GET", f"/api/v1/batches/{batch_id}/results"),
+        ("POST", f"/api/v1/batches/{batch_id}/cancel"),
+        ("DELETE", f"/api/v1/batches/{batch_id}"),
+    ]
+
+
 def check_keyring() -> None:
     authorizations: list[str] = []
 
@@ -595,6 +750,7 @@ def main() -> None:
         check_catalog()
         check_example()
         check_schema_worker()
+        check_batch()
         if with_keyring:
             check_keyring()
             check_windows_credential_slot()

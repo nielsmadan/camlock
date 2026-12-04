@@ -402,5 +402,1444 @@
       {"name": "duplicate_structured_key", "text": "{\"labels\":[{\"name\":\"draft\",\"\\u006eame\":\"final\",\"confidence\":0.5}]}"},
       {"name": "non_json_number", "text": "{\"labels\":[{\"name\":\"draft\",\"confidence\":NaN}]}"}
     ]
-  }
+  },
+    "batch_submit_responses": [
+      {
+        "name": "accepted",
+        "status": 202,
+        "body": {
+          "id": "batch_synthetic01",
+          "status": "validating",
+          "model": "example/pinned-model-v2",
+          "created_at": 1700000000,
+          "expires_at": 1700086400,
+          "request_counts": {
+            "total": 2,
+            "completed": 0,
+            "failed": 0
+          }
+        },
+        "expected": {
+          "id": "batch_synthetic01",
+          "status": "pending",
+          "model": "example/pinned-model-v2",
+          "counts": {
+            "total": 2,
+            "completed": 0,
+            "failed": 0
+          },
+          "created_at": 1700000000,
+          "expires_at": 1700086400,
+          "finalized_at": null,
+          "usage": null
+        }
+      },
+      {
+        "name": "payload_too_large",
+        "status": 413,
+        "body": {
+          "error": {
+            "code": 413,
+            "message": "synthetic-sensitive-key Synthetic prompt payload too large"
+          }
+        },
+        "error": "invalid_request",
+        "headers": {
+          "Retry-After": "2.5"
+        },
+        "retry_after": 2.5
+      },
+      {
+        "name": "filter_by_data_policy",
+        "status": 404,
+        "body": {
+          "error": {
+            "code": 404,
+            "message": "No endpoints found. synthetic-sensitive-key",
+            "metadata": {
+              "failed_routing_step": "Filter by Data Policy"
+            }
+          }
+        },
+        "error": "privacy_unavailable"
+      },
+      {
+        "name": "rejected_key",
+        "status": 401,
+        "body": {
+          "error": {
+            "code": 401,
+            "message": "synthetic-sensitive-key"
+          }
+        },
+        "error": "key_rejected"
+      },
+      {
+        "name": "server_error",
+        "status": 500,
+        "body": {
+          "error": {
+            "code": 500,
+            "message": "synthetic-sensitive-key Synthetic prompt"
+          }
+        },
+        "error": "provider_error"
+      },
+      {
+        "name": "missing_id",
+        "status": 200,
+        "body": {
+          "status": "validating"
+        },
+        "error": "invalid_response"
+      },
+      {
+        "name": "unknown_status",
+        "status": 200,
+        "body": {
+          "id": "batch_synthetic01",
+          "status": "mystery"
+        },
+        "error": "invalid_response"
+      },
+      {
+        "name": "rate_limited",
+        "status": 429,
+        "headers": {
+          "Retry-After": "1.5"
+        },
+        "retry_after": 1.5,
+        "body": {
+          "error": {
+            "code": 429,
+            "message": "synthetic-sensitive-key Synthetic prompt"
+          }
+        },
+        "error": "rate_limited"
+      },
+      {
+        "name": "credits_required",
+        "status": 402,
+        "body": {
+          "error": {
+            "code": 402,
+            "message": "synthetic-sensitive-key"
+          }
+        },
+        "error": "credits_required"
+      },
+      {
+        "name": "embedded_error_in_progress",
+        "status": 200,
+        "body": {
+          "id": "batch_synthetic01",
+          "status": "in_progress",
+          "error": {
+            "code": 401,
+            "message": "synthetic-sensitive-key"
+          }
+        },
+        "error": "key_rejected"
+      }
+    ],
+    "batch_status_responses": [
+      {
+        "name": "validating",
+        "status": 200,
+        "body": {
+          "id": "batch_synthetic01",
+          "status": "validating",
+          "model": "example/pinned-model-v2",
+          "created_at": 1700000000
+        },
+        "expected": {
+          "id": "batch_synthetic01",
+          "status": "pending",
+          "model": "example/pinned-model-v2",
+          "counts": null,
+          "created_at": 1700000000,
+          "expires_at": null,
+          "finalized_at": null,
+          "usage": null
+        }
+      },
+      {
+        "name": "in_progress",
+        "status": 200,
+        "body": {
+          "id": "batch_synthetic01",
+          "status": "in_progress",
+          "model": "example/pinned-model-v2",
+          "request_counts": {
+            "total": 4,
+            "completed": 1,
+            "failed": 0
+          },
+          "expires_at": 1700086400
+        },
+        "expected": {
+          "id": "batch_synthetic01",
+          "status": "in_progress",
+          "model": "example/pinned-model-v2",
+          "counts": {
+            "total": 4,
+            "completed": 1,
+            "failed": 0
+          },
+          "created_at": null,
+          "expires_at": 1700086400,
+          "finalized_at": null,
+          "usage": null
+        }
+      },
+      {
+        "name": "finalizing",
+        "status": 200,
+        "body": {
+          "id": "batch_synthetic01",
+          "status": "finalizing",
+          "model": "example/pinned-model-v2"
+        },
+        "expected": {
+          "id": "batch_synthetic01",
+          "status": "in_progress",
+          "model": "example/pinned-model-v2",
+          "counts": null,
+          "created_at": null,
+          "expires_at": null,
+          "finalized_at": null,
+          "usage": null
+        }
+      },
+      {
+        "name": "cancelling",
+        "status": 200,
+        "body": {
+          "id": "batch_synthetic01",
+          "status": "cancelling",
+          "model": "example/pinned-model-v2"
+        },
+        "expected": {
+          "id": "batch_synthetic01",
+          "status": "cancelling",
+          "model": "example/pinned-model-v2",
+          "counts": null,
+          "created_at": null,
+          "expires_at": null,
+          "finalized_at": null,
+          "usage": null
+        }
+      },
+      {
+        "name": "completed",
+        "status": 200,
+        "body": {
+          "id": "batch_synthetic01",
+          "status": "completed",
+          "model": "example/pinned-model-v2",
+          "request_counts": {
+            "total": 4,
+            "completed": 3,
+            "failed": 1
+          },
+          "created_at": 1700000000,
+          "expires_at": 1700086400,
+          "finalized_at": 1700000100,
+          "usage": {
+            "prompt_tokens": 100,
+            "completion_tokens": 40,
+            "completion_tokens_details": {
+              "reasoning_tokens": 10
+            },
+            "cost": 0.001
+          }
+        },
+        "expected": {
+          "id": "batch_synthetic01",
+          "status": "completed",
+          "model": "example/pinned-model-v2",
+          "counts": {
+            "total": 4,
+            "completed": 3,
+            "failed": 1
+          },
+          "created_at": 1700000000,
+          "expires_at": 1700086400,
+          "finalized_at": 1700000100,
+          "usage": {
+            "prompt_tokens": 100,
+            "completion_tokens": 40,
+            "reasoning_tokens": 10,
+            "cost": 0.001
+          }
+        }
+      },
+      {
+        "name": "failed",
+        "status": 200,
+        "body": {
+          "id": "batch_synthetic01",
+          "status": "failed",
+          "model": "example/pinned-model-v2",
+          "error": {
+            "code": 500,
+            "message": "synthetic-sensitive-key Synthetic prompt batch failed"
+          },
+          "finalized_at": 1700000100
+        },
+        "expected": {
+          "id": "batch_synthetic01",
+          "status": "failed",
+          "model": "example/pinned-model-v2",
+          "counts": null,
+          "created_at": null,
+          "expires_at": null,
+          "finalized_at": 1700000100,
+          "usage": null
+        }
+      },
+      {
+        "name": "expired",
+        "status": 200,
+        "body": {
+          "id": "batch_synthetic01",
+          "status": "expired",
+          "model": "example/pinned-model-v2"
+        },
+        "expected": {
+          "id": "batch_synthetic01",
+          "status": "expired",
+          "model": "example/pinned-model-v2",
+          "counts": null,
+          "created_at": null,
+          "expires_at": null,
+          "finalized_at": null,
+          "usage": null
+        }
+      },
+      {
+        "name": "cancelled",
+        "status": 200,
+        "body": {
+          "id": "batch_synthetic01",
+          "status": "cancelled",
+          "model": "example/pinned-model-v2",
+          "finalized_at": 1700000100
+        },
+        "expected": {
+          "id": "batch_synthetic01",
+          "status": "cancelled",
+          "model": "example/pinned-model-v2",
+          "counts": null,
+          "created_at": null,
+          "expires_at": null,
+          "finalized_at": 1700000100,
+          "usage": null
+        }
+      },
+      {
+        "name": "inline_results_ignored",
+        "status": 200,
+        "body": {
+          "id": "batch_synthetic01",
+          "status": "completed",
+          "model": "example/pinned-model-v2",
+          "results": {
+            "data": [
+              {
+                "custom_id": "inline",
+                "response": {
+                  "status_code": 200,
+                  "body": {
+                    "model": "example/serving-model-v2",
+                    "choices": [
+                      {
+                        "finish_reason": "stop",
+                        "message": {
+                          "role": "assistant",
+                          "content": "x"
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "expected": {
+          "id": "batch_synthetic01",
+          "status": "completed",
+          "model": "example/pinned-model-v2",
+          "counts": null,
+          "created_at": null,
+          "expires_at": null,
+          "finalized_at": null,
+          "usage": null
+        }
+      },
+      {
+        "name": "lenient_optional_fields",
+        "status": 200,
+        "body": {
+          "id": "batch_synthetic01",
+          "status": "completed",
+          "model": " ",
+          "request_counts": {
+            "total": 4,
+            "completed": "1",
+            "failed": 0
+          },
+          "created_at": -1,
+          "expires_at": "soon",
+          "finalized_at": true,
+          "usage": "none"
+        },
+        "expected": {
+          "id": "batch_synthetic01",
+          "status": "completed",
+          "model": null,
+          "counts": null,
+          "created_at": null,
+          "expires_at": null,
+          "finalized_at": null,
+          "usage": null
+        }
+      },
+      {
+        "name": "counts_with_negative",
+        "status": 200,
+        "body": {
+          "id": "batch_synthetic01",
+          "status": "in_progress",
+          "model": "example/pinned-model-v2",
+          "request_counts": {
+            "total": -1,
+            "completed": 0,
+            "failed": 0
+          }
+        },
+        "expected": {
+          "id": "batch_synthetic01",
+          "status": "in_progress",
+          "model": "example/pinned-model-v2",
+          "counts": null,
+          "created_at": null,
+          "expires_at": null,
+          "finalized_at": null,
+          "usage": null
+        }
+      },
+      {
+        "name": "missing_id",
+        "status": 200,
+        "body": {
+          "status": "completed"
+        },
+        "error": "invalid_response"
+      },
+      {
+        "name": "blank_id",
+        "status": 200,
+        "body": {
+          "id": "  ",
+          "status": "completed",
+          "model": "example/pinned-model-v2"
+        },
+        "error": "invalid_response"
+      },
+      {
+        "name": "missing_status",
+        "status": 200,
+        "body": {
+          "id": "batch_synthetic01"
+        },
+        "error": "invalid_response"
+      },
+      {
+        "name": "unknown_status",
+        "status": 200,
+        "body": {
+          "id": "batch_synthetic01",
+          "status": "mystery",
+          "model": "example/pinned-model-v2"
+        },
+        "error": "invalid_response"
+      },
+      {
+        "name": "embedded_error_without_batch_fields",
+        "status": 200,
+        "body": {
+          "error": {
+            "code": 401,
+            "message": "synthetic-sensitive-key"
+          }
+        },
+        "error": "key_rejected"
+      },
+      {
+        "name": "not_found",
+        "status": 404,
+        "body": {
+          "error": {
+            "code": 404,
+            "message": "synthetic-sensitive-key Synthetic prompt no such batch"
+          }
+        },
+        "error": "batch_not_found"
+      },
+      {
+        "name": "gone",
+        "status": 410,
+        "body": {
+          "error": {
+            "code": 410,
+            "message": "synthetic-sensitive-key batch gone"
+          }
+        },
+        "error": "batch_expired"
+      },
+      {
+        "name": "rate_limited",
+        "status": 429,
+        "headers": {
+          "Retry-After": "1.5"
+        },
+        "retry_after": 1.5,
+        "body": {
+          "error": {
+            "code": 429,
+            "message": "synthetic-sensitive-key Synthetic prompt"
+          }
+        },
+        "error": "rate_limited"
+      },
+      {
+        "name": "embedded_error_missing_status",
+        "status": 200,
+        "body": {
+          "id": "batch_synthetic01",
+          "error": {
+            "code": 401,
+            "message": "synthetic-sensitive-key"
+          }
+        },
+        "error": "key_rejected"
+      },
+      {
+        "name": "embedded_error_in_progress",
+        "status": 200,
+        "body": {
+          "id": "batch_synthetic01",
+          "status": "in_progress",
+          "error": {
+            "code": 401,
+            "message": "synthetic-sensitive-key"
+          }
+        },
+        "error": "key_rejected"
+      }
+    ],
+    "batch_results_responses": [
+      {
+        "name": "mixed_page",
+        "status": 200,
+        "body": {
+          "data": [
+            {
+              "custom_id": "ok-1",
+              "response": {
+                "status_code": 200,
+                "body": {
+                  "model": "example/serving-model-v2",
+                  "choices": [
+                    {
+                      "finish_reason": "stop",
+                      "message": {
+                        "role": "assistant",
+                        "content": "{\"labels\":[{\"name\":\"draft\",\"confidence\":0.5}]}"
+                      }
+                    }
+                  ],
+                  "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 5,
+                    "cost": 0.0001
+                  }
+                }
+              },
+              "error": null
+            },
+            {
+              "custom_id": "err-rate-limit",
+              "response": null,
+              "error": {
+                "type": "api_error",
+                "message": "synthetic-sensitive-key Synthetic prompt",
+                "param": null,
+                "error_type": "rate_limit_exceeded"
+              }
+            },
+            {
+              "custom_id": "err-context-length",
+              "response": null,
+              "error": {
+                "type": "api_error",
+                "message": "Synthetic prompt",
+                "param": null,
+                "error_type": "context_length_exceeded"
+              }
+            },
+            {
+              "custom_id": "err-authentication",
+              "response": null,
+              "error": {
+                "type": "api_error",
+                "message": "synthetic-sensitive-key",
+                "param": null,
+                "error_type": "authentication"
+              }
+            },
+            {
+              "custom_id": "err-payment",
+              "response": null,
+              "error": {
+                "type": "api_error",
+                "message": "synthetic-sensitive-key",
+                "param": null,
+                "error_type": "payment_required"
+              }
+            },
+            {
+              "custom_id": "err-timeout",
+              "response": null,
+              "error": {
+                "type": "api_error",
+                "message": "Synthetic prompt",
+                "param": null,
+                "error_type": "timeout"
+              }
+            },
+            {
+              "custom_id": "err-content-policy",
+              "response": null,
+              "error": {
+                "type": "api_error",
+                "message": "synthetic-sensitive-key",
+                "param": null,
+                "error_type": "content_policy_violation"
+              }
+            },
+            {
+              "custom_id": "err-refusal",
+              "response": null,
+              "error": {
+                "type": "api_error",
+                "message": "Synthetic prompt",
+                "param": null,
+                "error_type": "refusal"
+              }
+            },
+            {
+              "custom_id": "err-overloaded",
+              "response": null,
+              "error": {
+                "type": "api_error",
+                "message": "synthetic-sensitive-key",
+                "param": null,
+                "error_type": "provider_overloaded"
+              }
+            },
+            {
+              "custom_id": "err-type-fallback",
+              "response": null,
+              "error": {
+                "type": "invalid_request_error",
+                "message": "synthetic-sensitive-key Synthetic prompt",
+                "param": null
+              }
+            },
+            {
+              "custom_id": "err-numeric-code",
+              "response": null,
+              "error": {
+                "type": "api_error",
+                "message": "synthetic-sensitive-key",
+                "param": null,
+                "code": 429
+              }
+            },
+            {
+              "custom_id": "err-nested-metadata",
+              "response": null,
+              "error": {
+                "type": "api_error",
+                "message": "Synthetic prompt",
+                "param": null,
+                "metadata": {
+                  "error_type": "invalid_prompt"
+                }
+              }
+            },
+            {
+              "custom_id": "err-batch-cancelled",
+              "response": null,
+              "error": {
+                "type": "batch_cancelled",
+                "message": "Synthetic prompt",
+                "param": null
+              }
+            },
+            {
+              "custom_id": "err-precedence-type-over-code",
+              "response": null,
+              "error": {
+                "type": "api_error",
+                "message": "synthetic-sensitive-key",
+                "param": null,
+                "error_type": "rate_limit_exceeded",
+                "code": 400
+              }
+            },
+            {
+              "custom_id": "err-precedence-code-over-type",
+              "response": null,
+              "error": {
+                "type": "invalid_request_error",
+                "message": "Synthetic prompt",
+                "param": null,
+                "code": 429
+              }
+            },
+            {
+              "custom_id": "err-non-dict",
+              "response": null,
+              "error": "not-an-object"
+            },
+            {
+              "custom_id": "cancelled-item",
+              "response": null,
+              "error": {
+                "type": "batch_cancelled",
+                "message": "Synthetic prompt cancelled",
+                "param": null
+              }
+            },
+            {
+              "custom_id": "rate-limited",
+              "response": {
+                "status_code": 429,
+                "body": {
+                  "error": {
+                    "code": 429,
+                    "message": "synthetic-sensitive-key slow down"
+                  }
+                }
+              },
+              "error": null
+            },
+            {
+              "custom_id": "truncated",
+              "response": {
+                "status_code": 200,
+                "body": {
+                  "model": "example/serving-model-v2",
+                  "choices": [
+                    {
+                      "finish_reason": "length",
+                      "message": {
+                        "role": "assistant",
+                        "content": "partial"
+                      }
+                    }
+                  ]
+                }
+              },
+              "error": null
+            },
+            {
+              "custom_id": "refused",
+              "response": {
+                "status_code": 200,
+                "body": {
+                  "model": "example/serving-model-v2",
+                  "choices": [
+                    {
+                      "finish_reason": "content_filter",
+                      "message": {
+                        "role": "assistant",
+                        "content": ""
+                      }
+                    }
+                  ]
+                }
+              },
+              "error": null
+            },
+            {
+              "custom_id": "schema-invalid",
+              "response": {
+                "status_code": 200,
+                "body": {
+                  "model": "example/serving-model-v2",
+                  "choices": [
+                    {
+                      "finish_reason": "stop",
+                      "message": {
+                        "role": "assistant",
+                        "content": "{\"labels\":[{\"name\":\"draft\"}]}"
+                      }
+                    }
+                  ]
+                }
+              },
+              "error": null
+            },
+            {
+              "custom_id": "both-fields",
+              "response": {
+                "status_code": 200,
+                "body": {
+                  "model": "example/serving-model-v2",
+                  "choices": [
+                    {
+                      "finish_reason": "stop",
+                      "message": {
+                        "role": "assistant",
+                        "content": "{\"labels\":[{\"name\":\"draft\",\"confidence\":0.5}]}"
+                      }
+                    }
+                  ]
+                }
+              },
+              "error": {
+                "code": 500,
+                "message": "Synthetic prompt"
+              }
+            },
+            {
+              "custom_id": "neither-field",
+              "response": null,
+              "error": null
+            },
+            {
+              "custom_id": "malformed-response",
+              "response": {
+                "status_code": "200",
+                "body": {
+                  "model": "example/serving-model-v2",
+                  "choices": [
+                    {
+                      "finish_reason": "stop",
+                      "message": {
+                        "role": "assistant",
+                        "content": "{\"labels\":[{\"name\":\"draft\",\"confidence\":0.5}]}"
+                      }
+                    }
+                  ]
+                }
+              },
+              "error": null
+            },
+            {
+              "custom_id": "non-dict-body",
+              "response": {
+                "status_code": 200,
+                "body": "not-a-dict"
+              },
+              "error": null
+            },
+            {
+              "custom_id": "embedded-item-error",
+              "response": {
+                "status_code": 200,
+                "body": {
+                  "error": {
+                    "code": 403,
+                    "message": "synthetic-sensitive-key forbidden"
+                  }
+                }
+              },
+              "error": null
+            }
+          ],
+          "has_more": true,
+          "next_cursor": "cursor-synthetic-2"
+        },
+        "expected": {
+          "has_more": true,
+          "next_cursor": "cursor-synthetic-2",
+          "results": {
+            "ok-1": {
+              "error": null,
+              "status_code": 200
+            },
+            "err-rate-limit": {
+              "error": "rate_limited",
+              "status_code": null
+            },
+            "err-context-length": {
+              "error": "invalid_request",
+              "status_code": null
+            },
+            "err-authentication": {
+              "error": "key_rejected",
+              "status_code": null
+            },
+            "err-payment": {
+              "error": "credits_required",
+              "status_code": null
+            },
+            "err-timeout": {
+              "error": "timeout",
+              "status_code": null
+            },
+            "err-content-policy": {
+              "error": "content_filtered",
+              "status_code": null
+            },
+            "err-refusal": {
+              "error": "content_filtered",
+              "status_code": null
+            },
+            "err-overloaded": {
+              "error": "provider_error",
+              "status_code": null
+            },
+            "err-type-fallback": {
+              "error": "invalid_request",
+              "status_code": null
+            },
+            "err-numeric-code": {
+              "error": "rate_limited",
+              "status_code": null
+            },
+            "err-nested-metadata": {
+              "error": "invalid_request",
+              "status_code": null
+            },
+            "err-batch-cancelled": {
+              "error": "provider_error",
+              "status_code": null
+            },
+            "err-precedence-type-over-code": {
+              "error": "rate_limited",
+              "status_code": null
+            },
+            "err-precedence-code-over-type": {
+              "error": "rate_limited",
+              "status_code": null
+            },
+            "err-non-dict": {
+              "error": "invalid_response",
+              "status_code": null
+            },
+            "cancelled-item": {
+              "error": "provider_error",
+              "status_code": null
+            },
+            "rate-limited": {
+              "error": "rate_limited",
+              "status_code": 429
+            },
+            "truncated": {
+              "error": "incomplete_response",
+              "status_code": 200
+            },
+            "refused": {
+              "error": "content_filtered",
+              "status_code": 200
+            },
+            "schema-invalid": {
+              "error": "invalid_structured_output",
+              "status_code": 200
+            },
+            "both-fields": {
+              "error": "invalid_response",
+              "status_code": null
+            },
+            "neither-field": {
+              "error": "invalid_response",
+              "status_code": null
+            },
+            "malformed-response": {
+              "error": "invalid_response",
+              "status_code": null
+            },
+            "non-dict-body": {
+              "error": "invalid_response",
+              "status_code": 200
+            },
+            "embedded-item-error": {
+              "error": "forbidden",
+              "status_code": 200
+            }
+          }
+        }
+      },
+      {
+        "name": "final_page",
+        "status": 200,
+        "body": {
+          "data": [
+            {
+              "custom_id": "ok-2",
+              "response": {
+                "status_code": 200,
+                "body": {
+                  "model": "example/serving-model-v2",
+                  "choices": [
+                    {
+                      "finish_reason": "stop",
+                      "message": {
+                        "role": "assistant",
+                        "content": "{\"labels\":[{\"name\":\"draft\",\"confidence\":0.5}]}"
+                      }
+                    }
+                  ]
+                }
+              },
+              "error": null
+            }
+          ],
+          "has_more": false,
+          "next_cursor": null
+        },
+        "expected": {
+          "has_more": false,
+          "next_cursor": null,
+          "results": {
+            "ok-2": {
+              "error": null,
+              "status_code": 200
+            }
+          }
+        }
+      },
+      {
+        "name": "data_not_list",
+        "status": 200,
+        "body": {
+          "data": {},
+          "has_more": false,
+          "next_cursor": null
+        },
+        "error": "invalid_response"
+      },
+      {
+        "name": "has_more_not_bool",
+        "status": 200,
+        "body": {
+          "data": [],
+          "has_more": "false",
+          "next_cursor": null
+        },
+        "error": "invalid_response"
+      },
+      {
+        "name": "missing_cursor_when_more",
+        "status": 200,
+        "body": {
+          "data": [],
+          "has_more": true,
+          "next_cursor": null
+        },
+        "error": "invalid_response"
+      },
+      {
+        "name": "blank_cursor",
+        "status": 200,
+        "body": {
+          "data": [],
+          "has_more": false,
+          "next_cursor": "  "
+        },
+        "error": "invalid_response"
+      },
+      {
+        "name": "duplicate_custom_id",
+        "status": 200,
+        "body": {
+          "data": [
+            {
+              "custom_id": "dup",
+              "response": {
+                "status_code": 200,
+                "body": {
+                  "model": "example/serving-model-v2",
+                  "choices": [
+                    {
+                      "finish_reason": "stop",
+                      "message": {
+                        "role": "assistant",
+                        "content": "{\"labels\":[{\"name\":\"draft\",\"confidence\":0.5}]}"
+                      }
+                    }
+                  ]
+                }
+              },
+              "error": null
+            },
+            {
+              "custom_id": "dup",
+              "response": {
+                "status_code": 200,
+                "body": {
+                  "model": "example/serving-model-v2",
+                  "choices": [
+                    {
+                      "finish_reason": "stop",
+                      "message": {
+                        "role": "assistant",
+                        "content": "{\"labels\":[{\"name\":\"draft\",\"confidence\":0.5}]}"
+                      }
+                    }
+                  ]
+                }
+              },
+              "error": null
+            }
+          ],
+          "has_more": false,
+          "next_cursor": null
+        },
+        "error": "invalid_response"
+      },
+      {
+        "name": "missing_custom_id",
+        "status": 200,
+        "body": {
+          "data": [
+            {
+              "response": {
+                "status_code": 200,
+                "body": {
+                  "model": "example/serving-model-v2",
+                  "choices": [
+                    {
+                      "finish_reason": "stop",
+                      "message": {
+                        "role": "assistant",
+                        "content": "{\"labels\":[{\"name\":\"draft\",\"confidence\":0.5}]}"
+                      }
+                    }
+                  ]
+                }
+              },
+              "error": null
+            }
+          ],
+          "has_more": false,
+          "next_cursor": null
+        },
+        "error": "invalid_response"
+      },
+      {
+        "name": "item_not_dict",
+        "status": 200,
+        "body": {
+          "data": [
+            "item"
+          ],
+          "has_more": false,
+          "next_cursor": null
+        },
+        "error": "invalid_response"
+      },
+      {
+        "name": "not_found",
+        "status": 404,
+        "body": {
+          "error": {
+            "code": 404,
+            "message": "synthetic-sensitive-key"
+          }
+        },
+        "error": "batch_not_found"
+      },
+      {
+        "name": "not_ready",
+        "status": 409,
+        "body": {
+          "error": {
+            "code": 409,
+            "message": "Synthetic prompt still running"
+          }
+        },
+        "error": "batch_not_ready",
+        "headers": {
+          "Retry-After": "2.5"
+        },
+        "retry_after": 2.5
+      },
+      {
+        "name": "gone",
+        "status": 410,
+        "body": {
+          "error": {
+            "code": 410,
+            "message": "synthetic-sensitive-key"
+          }
+        },
+        "error": "batch_expired"
+      },
+      {
+        "name": "too_large",
+        "status": 413,
+        "body": {
+          "error": {
+            "code": 413,
+            "message": "synthetic-sensitive-key Synthetic prompt"
+          }
+        },
+        "error": "invalid_response"
+      },
+      {
+        "name": "rate_limited",
+        "status": 429,
+        "headers": {
+          "Retry-After": "1.5"
+        },
+        "retry_after": 1.5,
+        "body": {
+          "error": {
+            "code": 429,
+            "message": "synthetic-sensitive-key Synthetic prompt"
+          }
+        },
+        "error": "rate_limited"
+      },
+      {
+        "name": "rejected_key",
+        "status": 401,
+        "body": {
+          "error": {
+            "code": 401,
+            "message": "synthetic-sensitive-key"
+          }
+        },
+        "error": "key_rejected"
+      },
+      {
+        "name": "server_error",
+        "status": 500,
+        "body": {
+          "error": {
+            "code": 500,
+            "message": "synthetic-sensitive-key Synthetic prompt"
+          }
+        },
+        "error": "provider_error"
+      },
+      {
+        "name": "embedded_error",
+        "status": 200,
+        "body": {
+          "error": {
+            "code": 401,
+            "message": "synthetic-sensitive-key"
+          }
+        },
+        "error": "key_rejected"
+      }
+    ],
+    "batch_cancel_responses": [
+      {
+        "name": "cancelling",
+        "status": 200,
+        "body": {
+          "id": "batch_synthetic01",
+          "status": "cancelling",
+          "model": "example/pinned-model-v2"
+        },
+        "expected": {
+          "id": "batch_synthetic01",
+          "status": "cancelling",
+          "model": "example/pinned-model-v2",
+          "counts": null,
+          "created_at": null,
+          "expires_at": null,
+          "finalized_at": null,
+          "usage": null
+        }
+      },
+      {
+        "name": "forbidden",
+        "status": 403,
+        "body": {
+          "error": {
+            "code": 403,
+            "message": "synthetic-sensitive-key"
+          }
+        },
+        "error": "forbidden"
+      },
+      {
+        "name": "not_found",
+        "status": 404,
+        "body": {
+          "error": {
+            "code": 404,
+            "message": "synthetic-sensitive-key Synthetic prompt"
+          }
+        },
+        "error": "batch_not_found"
+      },
+      {
+        "name": "conflict",
+        "status": 409,
+        "body": {
+          "error": {
+            "code": 409,
+            "message": "Synthetic prompt already completed"
+          }
+        },
+        "error": "invalid_request"
+      },
+      {
+        "name": "rate_limited",
+        "status": 429,
+        "headers": {
+          "Retry-After": "1.5"
+        },
+        "retry_after": 1.5,
+        "body": {
+          "error": {
+            "code": 429,
+            "message": "synthetic-sensitive-key Synthetic prompt"
+          }
+        },
+        "error": "rate_limited"
+      },
+      {
+        "name": "gone",
+        "status": 410,
+        "body": {
+          "error": {
+            "code": 410,
+            "message": "synthetic-sensitive-key"
+          }
+        },
+        "error": "provider_error"
+      },
+      {
+        "name": "embedded_error_in_progress",
+        "status": 200,
+        "body": {
+          "id": "batch_synthetic01",
+          "status": "in_progress",
+          "error": {
+            "code": 401,
+            "message": "synthetic-sensitive-key"
+          }
+        },
+        "error": "key_rejected"
+      }
+    ],
+    "batch_delete_responses": [
+      {
+        "name": "deleted",
+        "status": 200,
+        "body": {
+          "id": "batch_synthetic01",
+          "object": "batch",
+          "deletion": {
+            "openrouter": "deleted",
+            "upstream": {
+              "provider": "OpenAI",
+              "status": "unsupported"
+            }
+          }
+        }
+      },
+      {
+        "name": "malformed_success",
+        "status": 200,
+        "body": {
+          "deleted": true
+        },
+        "error": "invalid_response"
+      },
+      {
+        "name": "not_found",
+        "status": 404,
+        "body": {
+          "error": {
+            "code": 404,
+            "message": "synthetic-sensitive-key"
+          }
+        },
+        "error": "batch_not_found"
+      },
+      {
+        "name": "not_ready",
+        "status": 409,
+        "body": {
+          "error": {
+            "code": 409,
+            "message": "Synthetic prompt still running"
+          }
+        },
+        "error": "batch_not_ready"
+      },
+      {
+        "name": "rate_limited",
+        "status": 429,
+        "headers": {
+          "Retry-After": "1.5"
+        },
+        "retry_after": 1.5,
+        "body": {
+          "error": {
+            "code": 429,
+            "message": "synthetic-sensitive-key Synthetic prompt"
+          }
+        },
+        "error": "rate_limited"
+      },
+      {
+        "name": "gone",
+        "status": 410,
+        "body": {
+          "error": {
+            "code": 410,
+            "message": "synthetic-sensitive-key"
+          }
+        },
+        "error": "provider_error"
+      },
+      {
+        "name": "rejected_key",
+        "status": 401,
+        "body": {
+          "error": {
+            "code": 401,
+            "message": "synthetic-sensitive-key"
+          }
+        },
+        "error": "key_rejected"
+      },
+      {
+        "name": "server_error",
+        "status": 500,
+        "body": {
+          "error": {
+            "code": 500,
+            "message": "synthetic-sensitive-key Synthetic prompt"
+          }
+        },
+        "error": "provider_error"
+      },
+      {
+        "name": "embedded_error",
+        "status": 200,
+        "body": {
+          "error": {
+            "code": 401,
+            "message": "synthetic-sensitive-key"
+          }
+        },
+        "error": "key_rejected"
+      }
+    ]
 }

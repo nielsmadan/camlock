@@ -28,6 +28,7 @@ and the quoted line it rests on:
 | Decision or choice endpoint, if any | adapter `decide`/`choose` |
 | Embeddings endpoint, encoding formats, dimension control | adapter `embed` |
 | Rerank endpoint, `top_n` semantics, score range | adapter `rerank` |
+| Batch API: submit, status, results (pagination), cancel, delete endpoints, per-item error shape, retention | adapter batch methods |
 | Output cap parameter, and whether it includes reasoning tokens | `max_output_tokens` |
 | Usage fields and whether cost is reported (often it is not, so it stays `None`) | `Usage` |
 | Error body shape, status codes, `Retry-After` on 429/503 | error mapping, `retry_after` |
@@ -59,12 +60,14 @@ Otherwise make a separate `chore:` commit that changes no behaviour and no fixtu
    identity` with other encodings rejected unread, a borrowed `http_client` never closed, a
    default client always closed, the path and `params` built inside the guarded block (a
    URL that cannot be built is `invalid_request`), and, when `api_key` is `None`, no
-   `Authorization` header and `key_rejected`, `forbidden` or `credits_required` remapped to
-   `provider_error`.
+   `Authorization` header, `key_rejected`, `forbidden` or `credits_required` remapped to
+   `provider_error`, and the `is_embedded_error` callback that lets batch endpoints accept
+   a `failed` job envelope without treating its `error` as an embedded HTTP error.
 2. Dispatch in `Client` with a `Provider` to adapter mapping. Each adapter exposes
    `verify_key(http_client, key)` and `complete(...)` with the current `_openrouter.complete`
-   signature, plus `key_status`, `model_info`, `list_models`, `decide`, `choose`, `embed`
-   and `rerank`, each with its current `_openrouter` signature, and takes the `privacy`
+   signature, plus `key_status`, `model_info`, `list_models`, `decide`, `choose`, `embed`,
+   `rerank`, `submit_batch`, `batch_status`, `batch_results`, `cancel_batch` and
+   `delete_batch`, each with its current `_openrouter` signature, and takes the `privacy`
    keyword on the request functions (Step 4 says when to reject a level). A provider
    without one of them rejects it with `invalid_request` instead of leaving it out. The
    catalog calls take a `Provider`, not `Settings`.
@@ -102,12 +105,17 @@ Mirror `_openrouter.py` section by section:
 - `decide`, `choose`, `embed` and `rerank`: implement each against the provider's endpoint, or
   reject it explicitly with `invalid_request` before any network access. Do not leave one
   silently routed to OpenRouter.
+- Batch methods: implement `submit_batch`, `batch_status`, `batch_results`, `cancel_batch` and
+  `delete_batch` against the provider's batch API, or reject each explicitly with
+  `invalid_request` before any network access. Do not leave one silently routed to OpenRouter.
+  Keep the item-error isolation of `batch_results`: one failed item never fails the page.
 - `key_status`, `model_info` and `list_models`: implement each, or reject it explicitly with
   `invalid_request` before any network access. Fill `KeyStatus` and `ModelInfo` from the
   provider's own fields and keep every path, field name and filter value in the adapter;
   the public types stay provider-neutral. Catalog calls never read or send a key.
 - Privacy: map each `Privacy` level to the provider's routing control, or reject a level the
-  provider cannot enforce with `invalid_request` before sending. Never send a request at a
+  provider cannot enforce with `invalid_request` before sending. Batch privacy is enforced
+  before key lookup as well as before network access. Never send a request at a
   weaker level than the task asks for, and map a policy miss to `privacy_unavailable`.
 
 Invariants the existing tests enforce, so the new tests must enforce them too:
@@ -133,12 +141,14 @@ Invariants the existing tests enforce, so the new tests must enforce them too:
   `key_status_responses`, `model_info_responses`, `model_list_responses`, `http_errors`,
   `embedded_errors` if the provider has them, `completion_choices`, `completion_responses`,
   `request_options`, `usage`, `decision_responses`, `choice_responses`,
-  `embedding_responses`, `rerank_responses`, `structured`). Use synthetic model IDs,
+  `embedding_responses`, `rerank_responses`, `structured`, `batch_submit_responses`,
+  `batch_status_responses`, `batch_results_responses`, `batch_cancel_responses`,
+  `batch_delete_responses`). Use synthetic model IDs,
   and put `synthetic-sensitive-key` in error bodies to prove non-disclosure.
 - `spec/fixtures/contracts.json`: add valid settings for the new provider.
-- `spec/README.md`: give the connection test, key status, privacy routing, model catalog and
-  completion details for each provider, and add a column for the provider in the model and
-  privacy tables.
+- `spec/README.md`: give the connection test, key status, privacy routing, model catalog,
+  completion and batch details for each provider, and add a column for the provider in the
+  model and privacy tables.
 - `python/tests/test_<provider>.py`: drive it from the new fixture, mirroring
   `test_client.py`. Move shared helpers (`MemoryStore`, `_safe_error`, `_no_request`) to
   `tests/conftest.py` rather than copying them.

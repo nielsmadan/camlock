@@ -102,8 +102,8 @@ if settings is not None and client.status(settings).key_available:
 
 Tasks can use a model [size](https://github.com/nielsmadan/camlock/blob/main/spec/README.md#model-selection) or a concrete ID
 such as `Task("label", {Provider.OPENROUTER: "openai/gpt-5.6-terra"})`.
-Sizes are for `complete()` only; `decide()`, `choose()`, `embed()` and `rerank()`
-need a concrete ID and raise `invalid_task` for a size.
+Sizes are for `complete()` and `submit_batch()` only; `decide()`, `choose()`, `embed()`
+and `rerank()` need a concrete ID and raise `invalid_task` for a size.
 `Completion.model` is the model ID returned by OpenRouter. For structured output,
 pass an object JSON Schema to `complete(..., schema=schema)` and read the
 validated object from `Completion.parsed`. With the default OpenAI model family,
@@ -138,6 +138,82 @@ Completion prompts and schemas are sent to OpenRouter and the serving provider.
 object keys at any depth in both the provider response envelope and the model's
 structured JSON output. Applications can check this flag before making requests.
 
+## Run batch completions
+
+`submit_batch` sends many completion requests as one asynchronous batch job,
+at OpenRouter's batch pricing. Each `BatchRequest` has a unique `id` and its
+own messages; `reasoning_effort` and `max_output_tokens` can be set per item
+or once for the whole call, with the item value winning. Tasks may use a model
+size or a pinned model ID. `schema` sends the same JSON Schema
+`response_format` as `complete` on every item and validates each result locally
+when read.
+
+```python
+import time
+
+from camlock import BatchRequest, Client, Message, Provider, Task
+
+schema = {
+    "type": "object",
+    "properties": {"label": {"type": "string"}},
+    "required": ["label"],
+    "additionalProperties": False,
+}
+client = Client([Task("invoice-labels", {Provider.OPENROUTER: "openai/gpt-5.6-terra"})])
+job = client.submit_batch(
+    settings,
+    "invoice-labels",
+    [
+        BatchRequest("invoice-1", [Message("user", "Label invoice 234")]),
+        BatchRequest("invoice-2", [Message("user", "Label invoice 235")]),
+    ],
+    schema=schema,
+)
+while not client.batch_status(settings, job.id).status.is_terminal:
+    time.sleep(60)  # poll on your own schedule
+page = client.batch_results(settings, job.id, schema=schema)
+for result in page.results:
+    if result.completion is not None:
+        print(result.id, result.completion.parsed)
+    else:
+        print(result.id, "failed with", result.error)
+```
+
+Poll `batch_status` until `BatchStatus.is_terminal`, then read results with
+`batch_results`. Pages carry `has_more` and `next_cursor`; pass the cursor
+back as `cursor=` and size pages with `limit=` (1 to 1000). Item outcomes are
+isolated: each `BatchResult` holds either a `completion` or an `ErrorCode` in `error`,
+so one failed item never fails the page. Pass the same `schema` when reading
+results to populate `Completion.parsed`; validation runs at read time. The
+batch status response includes the full inline `results` array once the batch
+completes, which can exceed Camlock's 16 MiB body cap for large batches and
+fail the status call itself. Camlock ignores the inline array, so for large
+batches skip `batch_status` and poll `batch_results` directly — waiting past
+`batch_not_ready` — in bounded pages.
+
+Batch requests cannot send `provider.require_parameters`, so schema enforcement
+happens locally when results are read, not during generation. A `timeout`,
+`network_error`, or 5xx on `submit_batch` is ambiguous — the batch may have
+been created, and there is no idempotency key, so do not retry blindly; list
+or reconcile out of band instead. A brief post-submit window can answer
+`batch_status` with `batch_not_found` while the batch registers. Right after
+completion, `batch_results` can briefly return `batch_not_ready` while results
+settle. If polling `batch_results` directly yields an empty first page
+(`results == ()` and `has_more is False`), call `batch_status` once to
+distinguish a failed, expired, or cancelled batch.
+
+`cancel_batch` asks OpenRouter to stop a running batch and `delete_batch`
+removes the OpenRouter-held artifacts before the 30-day retention ends,
+requesting upstream deletion where the serving provider supports it. A missing batch raises
+`batch_not_found`, reading results before completion or deleting a running
+batch raises `batch_not_ready`, and results read after retention raise
+`batch_expired`. Zero-data-retention tasks cannot use batches because no
+batch routing enforces it: a `Privacy.ZDR` task raises
+`privacy_unavailable` before any key lookup or request, while `standard` and
+`no_training` tasks are covered by OpenRouter's batch guarantee not to train
+on data. Batch prompts and schemas are sent to OpenRouter and the serving
+provider.
+
 ## Check the key's budget
 
 `client.key_status(settings)` uses the selected key and returns a `KeyStatus`
@@ -170,7 +246,10 @@ from camlock import Client, ModelLevel, Privacy, Task
 client = Client([Task("private-summary", ModelLevel.SMALL, privacy=Privacy.ZDR)])
 ```
 
-The registered level applies to every request for that task. When routing
+The registered level applies to every synchronous request for that task; for
+batch completions, `zdr` is rejected before any key lookup or request and
+`no_training` relies on
+OpenRouter's batch no-training guarantee. When routing
 finds no endpoint that meets the data policy, Camlock raises
 `CamlockError` with code `privacy_unavailable`.
 

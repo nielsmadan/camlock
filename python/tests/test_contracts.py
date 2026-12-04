@@ -7,9 +7,17 @@ from typing import Any, cast
 import pytest
 
 from camlock import (
+    BatchCounts,
+    BatchJob,
+    BatchRequest,
+    BatchResult,
+    BatchResultsPage,
+    BatchStatus,
     CamlockError,
+    Completion,
     CredentialSource,
     ErrorCode,
+    Message,
     ModelLevel,
     Privacy,
     Provider,
@@ -158,3 +166,37 @@ def test_registry_rejects_duplicate_task_names() -> None:
         build_task_registry(iter(tasks))
 
     assert caught.value.code is ErrorCode.INVALID_TASK
+
+
+def test_batch_status_terminal_members() -> None:
+    terminal = {status for status in BatchStatus if status.is_terminal}
+    assert terminal == {
+        BatchStatus.COMPLETED,
+        BatchStatus.FAILED,
+        BatchStatus.EXPIRED,
+        BatchStatus.CANCELLED,
+    }
+
+
+def test_batch_dataclasses_are_frozen() -> None:
+    from dataclasses import FrozenInstanceError
+
+    completion = Completion(Provider.OPENROUTER, "example/model", "text", None)
+    instances = (
+        BatchRequest("id", [Message("user", "text")]),
+        BatchCounts(1, 0, 0),
+        BatchJob(Provider.OPENROUTER, "id", BatchStatus.PENDING, None, None, None, None, None),
+        BatchResult("id", completion, None),
+        BatchResultsPage(Provider.OPENROUTER, "id", (), False, None),
+    )
+    for instance in instances:
+        field = type(instance).__dataclass_fields__
+        name = next(iter(field))
+        with pytest.raises(FrozenInstanceError):
+            setattr(instance, name, getattr(instance, name))
+
+
+def test_batch_request_accepts_defaults() -> None:
+    request = BatchRequest("id", (Message("user", "text"),))
+    assert request.reasoning_effort is None
+    assert request.max_output_tokens is None

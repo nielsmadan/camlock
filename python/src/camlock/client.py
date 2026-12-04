@@ -2,12 +2,15 @@ import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from sys import float_info
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
 from . import _openrouter
 from .contracts import (
+    BatchJob,
+    BatchRequest,
+    BatchResultsPage,
     Choice,
     Completion,
     ConnectionStatus,
@@ -31,6 +34,9 @@ from .contracts import (
     providers,
 )
 from .errors import CamlockError, ErrorCode
+
+if TYPE_CHECKING:
+    from ._schema import PreparedSchema
 
 _QUESTION_KEY = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
@@ -153,6 +159,67 @@ def _embedding_dimensions(dimensions: int | None) -> int | None:
     return int(dimensions)
 
 
+def _batch_id(batch_id: object) -> str:
+    if not isinstance(batch_id, str):
+        raise CamlockError(ErrorCode.INVALID_REQUEST)
+    raw = str.__str__(batch_id)
+    if not str.strip(raw) or "/" in raw or raw in (".", ".."):
+        raise CamlockError(ErrorCode.INVALID_REQUEST)
+    return raw
+
+
+def _batch_limit(value: object) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 1000:
+        raise CamlockError(ErrorCode.INVALID_REQUEST)
+    return int(value)
+
+
+def _batch_cursor(value: object) -> str | None:
+    return None if value is None else str.__str__(_nonblank(value))
+
+
+def _batch_requests(
+    requests: Sequence[BatchRequest],
+    default_effort: ReasoningEffort | None,
+    default_max_tokens: int | None,
+) -> list[_openrouter._BatchItem]:
+    if (
+        not isinstance(requests, Sequence)
+        or isinstance(requests, (str, bytes, bytearray))
+        or not requests
+    ):
+        raise CamlockError(ErrorCode.INVALID_REQUEST)
+    snapshot = tuple(requests)
+    validated = []
+    seen: set[str] = set()
+    for item in snapshot:
+        if not isinstance(item, BatchRequest):
+            raise CamlockError(ErrorCode.INVALID_REQUEST)
+        item_id = str.__str__(_nonblank(item.id))
+        if item_id in seen:
+            raise CamlockError(ErrorCode.INVALID_REQUEST)
+        seen.add(item_id)
+        validated.append(
+            _openrouter._BatchItem(
+                item_id,
+                _message_payload(item.messages),
+                _reasoning_effort(item.reasoning_effort) or default_effort,
+                _positive_int(item.max_output_tokens) or default_max_tokens,
+            )
+        )
+    return validated
+
+
+def _prepare_schema(schema: Mapping[str, Any] | None) -> "PreparedSchema | None":
+    if schema is None:
+        return None
+    from ._schema import prepare_schema
+
+    return prepare_schema(schema)
+
+
 class Client:
     def __init__(
         self,
@@ -247,11 +314,7 @@ class Client:
 
         model = registered.resolve_model(settings.provider)
         payload = _message_payload(messages)
-        prepared = None
-        if schema is not None:
-            from ._schema import prepare_schema
-
-            prepared = prepare_schema(schema)
+        prepared = _prepare_schema(schema)
         key = _require_key(self._selected_key(settings))
         return _openrouter.complete(
             self._http_client,
@@ -380,6 +443,85 @@ class Client:
             privacy=registered.privacy,
             top_n=limit,
         )
+
+    def submit_batch(
+        self,
+        settings: Settings,
+        task: str,
+        requests: Sequence[BatchRequest],
+        *,
+        schema: Mapping[str, Any] | None = None,
+        reasoning_effort: ReasoningEffort | str | None = None,
+        max_output_tokens: int | None = None,
+        timeout: float = 60.0,
+    ) -> BatchJob:
+        _validate_settings(settings)
+        registered = self._require_task(task)
+        _validate_timeout(timeout)
+        effort = _reasoning_effort(reasoning_effort)
+        max_tokens = _positive_int(max_output_tokens)
+        model = registered.resolve_model(settings.provider)
+        _openrouter.validate_batch_privacy(registered.privacy)
+        items = _batch_requests(requests, effort, max_tokens)
+        prepared = _prepare_schema(schema)
+        key = _require_key(self._selected_key(settings))
+        return _openrouter.submit_batch(
+            self._http_client,
+            key,
+            model,
+            items,
+            prepared,
+            timeout,
+            privacy=registered.privacy,
+        )
+
+    def _batch_call_args(
+        self, settings: Settings, batch_id: str, timeout: float
+    ) -> tuple[str, str]:
+        _validate_settings(settings)
+        validated_id = _batch_id(batch_id)
+        _validate_timeout(timeout)
+        key = _require_key(self._selected_key(settings))
+        return key, validated_id
+
+    def batch_status(self, settings: Settings, batch_id: str, *, timeout: float = 10.0) -> BatchJob:
+        key, validated_id = self._batch_call_args(settings, batch_id, timeout)
+        return _openrouter.batch_status(self._http_client, key, validated_id, timeout)
+
+    def batch_results(
+        self,
+        settings: Settings,
+        batch_id: str,
+        *,
+        schema: Mapping[str, Any] | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+        timeout: float = 60.0,
+    ) -> BatchResultsPage:
+        _validate_settings(settings)
+        validated_id = _batch_id(batch_id)
+        _validate_timeout(timeout)
+        validated_cursor = _batch_cursor(cursor)
+        validated_limit = _batch_limit(limit)
+        prepared = _prepare_schema(schema)
+        key = _require_key(self._selected_key(settings))
+        return _openrouter.batch_results(
+            self._http_client,
+            key,
+            validated_id,
+            prepared,
+            timeout,
+            cursor=validated_cursor,
+            limit=validated_limit,
+        )
+
+    def cancel_batch(self, settings: Settings, batch_id: str, *, timeout: float = 10.0) -> BatchJob:
+        key, validated_id = self._batch_call_args(settings, batch_id, timeout)
+        return _openrouter.cancel_batch(self._http_client, key, validated_id, timeout)
+
+    def delete_batch(self, settings: Settings, batch_id: str, *, timeout: float = 10.0) -> None:
+        key, validated_id = self._batch_call_args(settings, batch_id, timeout)
+        _openrouter.delete_batch(self._http_client, key, validated_id, timeout)
 
     def _require_task(self, name: str, *, allow_size: bool = True) -> Task:
         if not isinstance(name, str) or not name.strip():

@@ -1,4 +1,4 @@
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import Enum, StrEnum
@@ -244,6 +244,70 @@ class Ranking:
     model: str
     results: tuple[RankedDocument, ...]
     usage: Usage | None = None
+
+
+class BatchStatus(StrEnum):
+    PENDING = "pending"
+    IN_PROGRESS = "in_progress"
+    CANCELLING = "cancelling"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    EXPIRED = "expired"
+    CANCELLED = "cancelled"
+
+    @property
+    def is_terminal(self) -> bool:
+        return self in (
+            BatchStatus.COMPLETED,
+            BatchStatus.FAILED,
+            BatchStatus.EXPIRED,
+            BatchStatus.CANCELLED,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class BatchRequest:
+    id: str
+    messages: Sequence[Message]
+    reasoning_effort: ReasoningEffort | str | None = None
+    max_output_tokens: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class BatchCounts:
+    total: int
+    completed: int
+    failed: int
+
+
+@dataclass(frozen=True, slots=True)
+class BatchJob:
+    provider: Provider
+    id: str
+    status: BatchStatus
+    model: str | None
+    counts: BatchCounts | None
+    created_at: int | None
+    expires_at: int | None
+    finalized_at: int | None
+    usage: Usage | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class BatchResult:
+    id: str
+    completion: Completion | None
+    error: ErrorCode | None
+    status_code: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class BatchResultsPage:
+    provider: Provider
+    batch_id: str
+    results: tuple[BatchResult, ...]
+    has_more: bool
+    next_cursor: str | None
 
 
 @dataclass(frozen=True, slots=True)

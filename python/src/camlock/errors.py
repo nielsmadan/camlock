@@ -25,6 +25,9 @@ class ErrorCode(StrEnum):
     INCOMPLETE_RESPONSE = "incomplete_response"
     CONTENT_FILTERED = "content_filtered"
     INVALID_STRUCTURED_OUTPUT = "invalid_structured_output"
+    BATCH_NOT_FOUND = "batch_not_found"
+    BATCH_NOT_READY = "batch_not_ready"
+    BATCH_EXPIRED = "batch_expired"
 
 
 _MESSAGES = MappingProxyType(
@@ -58,6 +61,9 @@ _MESSAGES = MappingProxyType(
         ErrorCode.INCOMPLETE_RESPONSE: "OpenRouter returned an incomplete completion.",
         ErrorCode.CONTENT_FILTERED: "The provider filtered the response.",
         ErrorCode.INVALID_STRUCTURED_OUTPUT: "The completion did not match the JSON Schema.",
+        ErrorCode.BATCH_NOT_FOUND: "The batch job was not found.",
+        ErrorCode.BATCH_NOT_READY: "The batch job has not finished yet.",
+        ErrorCode.BATCH_EXPIRED: "The batch results are no longer available.",
     }
 )
 

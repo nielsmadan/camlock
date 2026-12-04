@@ -1,17 +1,23 @@
 import json
 import socket
 import subprocess
+import time
 import traceback
 from collections.abc import Callable, Iterator, Sequence
 from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, cast
+from urllib.parse import quote
 
 import httpx
 import pytest
 
 from camlock import (
+    BatchCounts,
+    BatchJob,
+    BatchRequest,
+    BatchStatus,
     CamlockError,
     Choice,
     Client,
@@ -77,6 +83,20 @@ _DECISION_QUESTIONS = {
     "needs-review": "Does the record need more review?",
     "seen": "Has a reviewer already read the record?",
 }
+
+_BATCH_ID = "batch_synthetic01"
+_BATCHES_URL = "https://openrouter.ai/api/v1/batches"
+_BATCH_URL = f"{_BATCHES_URL}/{_BATCH_ID}"
+_BATCH_ITEMS = (
+    BatchRequest("first", [Message("user", "Synthetic prompt one")]),
+    BatchRequest(
+        "second",
+        [Message("system", "Keep it short."), Message("user", "Synthetic prompt two")],
+        reasoning_effort="high",
+        max_output_tokens=128,
+    ),
+)
+_VALID_STRUCTURED_TEXT = _CASES["structured"]["valid_text"]
 
 
 class MemoryStore:
@@ -1384,7 +1404,7 @@ def test_decision_timeout_hides_transport_details() -> None:
         (Privacy.ZDR, {"provider": {"zdr": True}}),
     ],
 )
-def test_task_privacy_routes_all_requests(privacy: Privacy, expected: dict[str, Any]) -> None:
+def test_task_privacy_routes_sync_requests(privacy: Privacy, expected: dict[str, Any]) -> None:
     bodies = iter(
         [
             _chat_body(),
@@ -2116,3 +2136,993 @@ def test_client_snapshots_tasks_from_an_iterable() -> None:
         client = Client(consume(tasks), environ={_ENV_NAME: _KEY}, http_client=transport)
         tasks.clear()
         assert client.complete(_ENV, "summary", _MESSAGES).text == "Synthetic answer"
+
+
+def _expected_batch_job(expected: dict[str, Any]) -> BatchJob:
+    counts = expected["counts"]
+    usage = expected["usage"]
+    return BatchJob(
+        provider=_PROVIDER,
+        id=expected["id"],
+        status=BatchStatus(expected["status"]),
+        model=expected["model"],
+        counts=None if counts is None else BatchCounts(**counts),
+        created_at=expected["created_at"],
+        expires_at=expected["expires_at"],
+        finalized_at=expected["finalized_at"],
+        usage=None if usage is None else Usage(**usage),
+    )
+
+
+def _batch_transport(
+    case: dict[str, Any],
+) -> tuple[httpx.Client, list[httpx.Request]]:
+    requests: list[httpx.Request] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return _fixture_response(case)
+
+    return httpx.Client(transport=httpx.MockTransport(send)), requests
+
+
+def test_submit_batch_sends_requests_as_the_final_json_key() -> None:
+    requests: list[httpx.Request] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(202, json={"id": _BATCH_ID, "status": "validating"})
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        client.submit_batch(
+            _ENV, "labels", _BATCH_ITEMS, reasoning_effort="low", max_output_tokens=64, timeout=3.5
+        )
+
+    (request,) = requests
+    assert (request.method, str(request.url)) == ("POST", _BATCHES_URL)
+    assert request.headers["Authorization"] == f"Bearer {_KEY}"
+    assert request.extensions["timeout"] == {
+        name: 3.5 for name in ("connect", "read", "write", "pool")
+    }
+    payload = json.loads(request.content)
+    assert list(payload) == ["endpoint", "model", "requests"]
+    assert payload == {
+        "endpoint": "/v1/chat/completions",
+        "model": _PINNED,
+        "requests": [
+            {
+                "custom_id": "first",
+                "body": {
+                    "model": _PINNED,
+                    "messages": [{"role": "user", "content": "Synthetic prompt one"}],
+                    "stream": False,
+                    "reasoning": {"effort": "low"},
+                    "max_tokens": 64,
+                },
+            },
+            {
+                "custom_id": "second",
+                "body": {
+                    "model": _PINNED,
+                    "messages": [
+                        {"role": "system", "content": "Keep it short."},
+                        {"role": "user", "content": "Synthetic prompt two"},
+                    ],
+                    "stream": False,
+                    "reasoning": {"effort": "high"},
+                    "max_tokens": 128,
+                },
+            },
+        ],
+    }
+
+
+def test_submit_batch_item_defaults_apply_only_without_item_overrides() -> None:
+    sent: list[dict[str, Any]] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(202, json={"id": _BATCH_ID, "status": "validating"})
+
+    items = [
+        BatchRequest("plain", [Message("user", "Synthetic prompt")]),
+        BatchRequest("effort-only", [Message("user", "Synthetic prompt")], reasoning_effort="max"),
+        BatchRequest("tokens-only", [Message("user", "Synthetic prompt")], max_output_tokens=7),
+    ]
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        client.submit_batch(_ENV, "labels", items, reasoning_effort="low", max_output_tokens=64)
+
+    bodies = [entry["body"] for entry in sent[0]["requests"]]
+    assert bodies[0]["reasoning"] == {"effort": "low"}
+    assert bodies[0]["max_tokens"] == 64
+    assert bodies[1]["reasoning"] == {"effort": "max"}
+    assert bodies[1]["max_tokens"] == 64
+    assert bodies[2]["reasoning"] == {"effort": "low"}
+    assert bodies[2]["max_tokens"] == 7
+
+
+def test_submit_batch_without_options_sends_no_optional_fields() -> None:
+    sent: list[dict[str, Any]] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(202, json={"id": _BATCH_ID, "status": "validating"})
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        client.submit_batch(_ENV, "labels", [BatchRequest("one", [Message("user", "x")])])
+
+    assert sent[0]["requests"][0]["body"] == {
+        "model": _PINNED,
+        "messages": [{"role": "user", "content": "x"}],
+        "stream": False,
+    }
+
+
+def test_submit_batch_resolves_size_policy_models() -> None:
+    sent: list[dict[str, Any]] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(202, json={"id": _BATCH_ID, "status": "validating"})
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        client.submit_batch(_ENV, "summary", _BATCH_ITEMS[:1])
+
+    assert sent[0]["model"] == "openai/gpt-5.6-luna"
+    assert sent[0]["requests"][0]["body"]["model"] == "openai/gpt-5.6-luna"
+
+
+def test_submit_batch_schema_reaches_every_item() -> None:
+    case = _CASES["structured"]
+    sent: list[dict[str, Any]] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(202, json={"id": _BATCH_ID, "status": "validating"})
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        client.submit_batch(_ENV, "labels", _BATCH_ITEMS, schema=case["schema"])
+
+    for entry in sent[0]["requests"]:
+        assert entry["body"]["response_format"] == {
+            "type": "json_schema",
+            "json_schema": {"name": "camlock_response", "strict": True, "schema": case["schema"]},
+        }
+
+
+@pytest.mark.parametrize("privacy", [Privacy.STANDARD, Privacy.NO_TRAINING])
+def test_submit_batch_sends_no_provider_routing(privacy: Privacy) -> None:
+    sent: list[dict[str, Any]] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(202, json={"id": _BATCH_ID, "status": "validating"})
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        task = Task("labels", {_PROVIDER: _PINNED}, privacy=privacy)
+        client = Client([task], environ={_ENV_NAME: _KEY}, http_client=transport)
+        client.submit_batch(_ENV, "labels", _BATCH_ITEMS[:1])
+
+    assert "provider" not in sent[0]
+    assert "provider" not in sent[0]["requests"][0]["body"]
+
+
+def test_submit_batch_zdr_fails_before_key_lookup_or_transport() -> None:
+    store = MemoryStore(_KEY)
+    with httpx.Client(transport=httpx.MockTransport(_no_request)) as transport:
+        task = Task("labels", {_PROVIDER: _PINNED}, privacy=Privacy.ZDR)
+        client = Client([task], key_store=store, http_client=transport)
+        with pytest.raises(CamlockError) as caught:
+            client.submit_batch(_APP, "labels", _BATCH_ITEMS[:1])
+    _safe_error(caught.value, ErrorCode.PRIVACY_UNAVAILABLE)
+    assert store.actions == []
+
+
+def test_submit_batch_zdr_with_broken_store_raises_privacy_not_store_error() -> None:
+    with httpx.Client(transport=httpx.MockTransport(_no_request)) as transport:
+        task = Task("labels", {_PROVIDER: _PINNED}, privacy=Privacy.ZDR)
+        client = Client([task], key_store=BrokenStore(), http_client=transport)
+        with pytest.raises(CamlockError) as caught:
+            client.submit_batch(_APP, "labels", _BATCH_ITEMS[:1])
+    _safe_error(caught.value, ErrorCode.PRIVACY_UNAVAILABLE)
+
+
+@pytest.mark.parametrize("case", _CASES["batch_submit_responses"], ids=lambda case: case["name"])
+def test_submit_batch_response_cases(case: dict[str, Any]) -> None:
+    transport, _ = _batch_transport(case)
+    with transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        if "error" in case:
+            with pytest.raises(CamlockError) as caught:
+                client.submit_batch(_ENV, "labels", _BATCH_ITEMS)
+            _safe_error(caught.value, ErrorCode(case["error"]), case["status"])
+            assert caught.value.retry_after == case.get("retry_after")
+        else:
+            job = client.submit_batch(_ENV, "labels", _BATCH_ITEMS)
+            assert job == _expected_batch_job(case["expected"])
+
+
+@pytest.mark.parametrize(
+    ("overrides", "code"),
+    [
+        ({"settings": None}, ErrorCode.INVALID_SETTINGS),
+        ({"task": " "}, ErrorCode.INVALID_TASK),
+        ({"task": "unknown"}, ErrorCode.UNKNOWN_TASK),
+        ({"requests": []}, ErrorCode.INVALID_REQUEST),
+        ({"requests": "items"}, ErrorCode.INVALID_REQUEST),
+        ({"requests": b"items"}, ErrorCode.INVALID_REQUEST),
+        ({"requests": {"item"}}, ErrorCode.INVALID_REQUEST),
+        ({"requests": ["item"]}, ErrorCode.INVALID_REQUEST),
+        ({"requests": [BatchRequest(" ", _MESSAGES)]}, ErrorCode.INVALID_REQUEST),
+        (
+            {"requests": [BatchRequest("a", _MESSAGES), BatchRequest("a", _MESSAGES)]},
+            ErrorCode.INVALID_REQUEST,
+        ),
+        ({"requests": [BatchRequest("a", [])]}, ErrorCode.INVALID_REQUEST),
+        (
+            {"requests": [BatchRequest("a", _MESSAGES, reasoning_effort="ultra")]},
+            ErrorCode.INVALID_REQUEST,
+        ),
+        (
+            {"requests": [BatchRequest("a", _MESSAGES, max_output_tokens=True)]},
+            ErrorCode.INVALID_REQUEST,
+        ),
+        ({"kwargs": {"reasoning_effort": "ultra"}}, ErrorCode.INVALID_REQUEST),
+        ({"kwargs": {"reasoning_effort": 5}}, ErrorCode.INVALID_REQUEST),
+        ({"kwargs": {"max_output_tokens": 0}}, ErrorCode.INVALID_REQUEST),
+        ({"kwargs": {"max_output_tokens": True}}, ErrorCode.INVALID_REQUEST),
+        ({"kwargs": {"schema": {"type": "array"}}}, ErrorCode.INVALID_SCHEMA),
+        ({"kwargs": {"timeout": 0}}, ErrorCode.INVALID_REQUEST),
+        ({"kwargs": {"timeout": True}}, ErrorCode.INVALID_REQUEST),
+    ],
+)
+def test_invalid_submit_batch_arguments_fail_before_key_lookup_or_transport(
+    overrides: dict[str, Any], code: ErrorCode
+) -> None:
+    arguments = {
+        "settings": _APP,
+        "task": "labels",
+        "requests": _BATCH_ITEMS,
+        "kwargs": {},
+        **overrides,
+    }
+    kwargs = dict(arguments.pop("kwargs"))
+    with httpx.Client(transport=httpx.MockTransport(_no_request)) as transport:
+        client = Client(_TASKS, key_store=BrokenStore(), http_client=transport)
+        with pytest.raises(CamlockError) as caught:
+            client.submit_batch(**arguments, **kwargs)
+    _safe_error(caught.value, code)
+
+
+def test_submit_batch_requires_the_selected_key_before_transport() -> None:
+    with httpx.Client(transport=httpx.MockTransport(_no_request)) as transport:
+        client = Client(_TASKS, key_store=MemoryStore(), environ={}, http_client=transport)
+        with pytest.raises(CamlockError) as caught:
+            client.submit_batch(_APP, "labels", _BATCH_ITEMS)
+    _safe_error(caught.value, ErrorCode.MISSING_KEY)
+
+
+@pytest.mark.parametrize("case", _CASES["batch_status_responses"], ids=lambda case: case["name"])
+def test_batch_status_response_cases(case: dict[str, Any]) -> None:
+    transport, requests = _batch_transport(case)
+    with transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        if "error" in case:
+            with pytest.raises(CamlockError) as caught:
+                client.batch_status(_ENV, _BATCH_ID)
+            _safe_error(caught.value, ErrorCode(case["error"]), case["status"])
+            assert caught.value.retry_after == case.get("retry_after")
+        else:
+            job = client.batch_status(_ENV, _BATCH_ID)
+            assert job == _expected_batch_job(case["expected"])
+            rendered = repr(job)
+            assert _KEY not in rendered
+            assert "Synthetic prompt" not in rendered
+
+    (request,) = requests
+    assert (request.method, str(request.url)) == ("GET", _BATCH_URL)
+    assert request.content == b""
+    assert request.headers["Authorization"] == f"Bearer {_KEY}"
+    assert request.extensions["timeout"] == {
+        name: 10.0 for name in ("connect", "read", "write", "pool")
+    }
+
+
+class _ConcealingSlash(str):
+    def __contains__(self, item: object) -> bool:
+        return False
+
+
+@pytest.mark.parametrize("batch_id", ["", " ", "a/b", "../key", ".", "..", 7, None])
+@pytest.mark.parametrize(
+    "method", ["batch_status", "batch_results", "cancel_batch", "delete_batch"]
+)
+def test_unsafe_batch_ids_fail_before_key_lookup_or_transport(
+    method: str, batch_id: object
+) -> None:
+    with httpx.Client(transport=httpx.MockTransport(_no_request)) as transport:
+        client = Client(_TASKS, key_store=BrokenStore(), http_client=transport)
+        operation = getattr(client, method)
+        with pytest.raises(CamlockError) as caught:
+            operation(_APP, cast(str, batch_id))
+    _safe_error(caught.value, ErrorCode.INVALID_REQUEST)
+
+
+@pytest.mark.parametrize(
+    "method", ["batch_status", "batch_results", "cancel_batch", "delete_batch"]
+)
+def test_str_subclass_cannot_hide_a_slash_in_batch_ids(method: str) -> None:
+    hostile = _ConcealingSlash("../key")
+    with httpx.Client(transport=httpx.MockTransport(_no_request)) as transport:
+        client = Client(_TASKS, key_store=BrokenStore(), http_client=transport)
+        with pytest.raises(CamlockError) as caught:
+            getattr(client, method)(_APP, hostile)
+    _safe_error(caught.value, ErrorCode.INVALID_REQUEST)
+
+
+@pytest.mark.parametrize("batch_id", ["a?b", "c#d", "e%2Ff", "%2e%2e", "sp ace"])
+@pytest.mark.parametrize(
+    "method", ["batch_status", "batch_results", "cancel_batch", "delete_batch"]
+)
+def test_batch_id_special_characters_are_percent_encoded_in_the_path(
+    method: str, batch_id: str
+) -> None:
+    urls: list[httpx.URL] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        urls.append(request.url)
+        if method == "delete_batch":
+            return httpx.Response(200, json={"id": batch_id, "object": "batch"})
+        if method == "batch_results":
+            return httpx.Response(200, json={"data": [], "has_more": False, "next_cursor": None})
+        return httpx.Response(200, json={"id": batch_id, "status": "completed"})
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        getattr(client, method)(_ENV, batch_id)
+
+    (url,) = urls
+    suffix = {"batch_results": "/results", "cancel_batch": "/cancel"}.get(method, "")
+    expected = f"/api/v1/batches/{quote(batch_id, safe='')}{suffix}"
+    assert url.raw_path.decode() == expected
+    assert not url.query
+    assert not url.fragment
+
+
+@pytest.mark.parametrize(
+    "method", ["batch_status", "batch_results", "cancel_batch", "delete_batch"]
+)
+def test_batch_methods_require_the_selected_key_before_transport(method: str) -> None:
+    with httpx.Client(transport=httpx.MockTransport(_no_request)) as transport:
+        client = Client(_TASKS, key_store=MemoryStore(), environ={}, http_client=transport)
+        with pytest.raises(CamlockError) as caught:
+            getattr(client, method)(_APP, _BATCH_ID)
+    _safe_error(caught.value, ErrorCode.MISSING_KEY)
+
+
+@pytest.mark.parametrize(
+    "method", ["batch_status", "batch_results", "cancel_batch", "delete_batch"]
+)
+def test_batch_methods_reject_invalid_settings_before_transport(method: str) -> None:
+    with httpx.Client(transport=httpx.MockTransport(_no_request)) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        with pytest.raises(CamlockError) as caught:
+            getattr(client, method)(cast(Settings, None), _BATCH_ID)
+    _safe_error(caught.value, ErrorCode.INVALID_SETTINGS)
+
+
+@pytest.mark.parametrize("timeout", [0, -1, float("nan"), float("inf"), True])
+@pytest.mark.parametrize(
+    "method", ["batch_status", "batch_results", "cancel_batch", "delete_batch"]
+)
+def test_batch_methods_reject_invalid_timeouts_before_transport(
+    method: str, timeout: float
+) -> None:
+    with httpx.Client(transport=httpx.MockTransport(_no_request)) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        with pytest.raises(CamlockError) as caught:
+            getattr(client, method)(_ENV, _BATCH_ID, timeout=timeout)
+    _safe_error(caught.value, ErrorCode.INVALID_REQUEST)
+
+
+def _mixed_page_case() -> dict[str, Any]:
+    return next(item for item in _CASES["batch_results_responses"] if item["name"] == "mixed_page")
+
+
+def test_batch_results_reads_a_mixed_page_with_isolated_item_errors() -> None:
+    case = _mixed_page_case()
+    transport, requests = _batch_transport(case)
+    schema = _CASES["structured"]["schema"]
+    with transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        page = client.batch_results(
+            _ENV, _BATCH_ID, schema=schema, cursor="cursor-synthetic-1", limit=500, timeout=3.5
+        )
+
+    (request,) = requests
+    assert request.method == "GET"
+    assert str(request.url) == f"{_BATCH_URL}/results?cursor=cursor-synthetic-1&limit=500"
+    assert request.headers["Authorization"] == f"Bearer {_KEY}"
+    assert request.extensions["timeout"] == {
+        name: 3.5 for name in ("connect", "read", "write", "pool")
+    }
+    assert page.provider is _PROVIDER
+    assert page.batch_id == _BATCH_ID
+    assert page.has_more is True
+    assert page.next_cursor == "cursor-synthetic-2"
+
+    results = {result.id: result for result in page.results}
+    expected = case["expected"]["results"]
+    assert list(results) == list(expected)
+    for item_id, expectation in expected.items():
+        result = results[item_id]
+        code = None if expectation["error"] is None else ErrorCode(expectation["error"])
+        assert result.error is code, item_id
+        assert result.status_code == expectation["status_code"], item_id
+        if code is None:
+            assert result.completion is not None, item_id
+        else:
+            assert result.completion is None, item_id
+
+    ok = results["ok-1"]
+    assert ok.completion is not None
+    assert ok.completion.text == _VALID_STRUCTURED_TEXT
+    assert ok.completion.parsed == _CASES["structured"]["expected"]
+    assert ok.completion.model == _ACTUAL
+    assert ok.completion.usage == Usage(10, 5, None, 0.0001)
+    rendered = repr(page)
+    assert _KEY not in rendered
+    assert "Synthetic prompt" not in rendered
+
+
+def test_batch_results_without_schema_keeps_text_unparsed() -> None:
+    case = next(item for item in _CASES["batch_results_responses"] if item["name"] == "final_page")
+    transport, _ = _batch_transport(case)
+    with transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        page = client.batch_results(_ENV, _BATCH_ID)
+
+    assert page.has_more is False
+    assert page.next_cursor is None
+    (result,) = page.results
+    assert result.id == "ok-2"
+    assert result.error is None
+    assert result.completion is not None
+    assert result.completion.parsed is None
+    assert result.completion.text == _VALID_STRUCTURED_TEXT
+
+
+@pytest.mark.parametrize(
+    "case",
+    [c for c in _CASES["batch_results_responses"] if "error" in c],
+    ids=lambda case: case["name"],
+)
+def test_batch_results_error_cases(case: dict[str, Any]) -> None:
+    calls: list[str] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        calls.append(request.method)
+        return _fixture_response(case)
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        with pytest.raises(CamlockError) as caught:
+            client.batch_results(_ENV, _BATCH_ID)
+
+    _safe_error(caught.value, ErrorCode(case["error"]), case["status"])
+    assert caught.value.retry_after == case.get("retry_after")
+    assert calls == ["GET"]
+
+
+def test_batch_results_rejects_more_items_than_the_limit() -> None:
+    body = {
+        "data": [
+            {
+                "custom_id": "one",
+                "response": {"status_code": 200, "body": _chat_body()},
+                "error": None,
+            },
+            {
+                "custom_id": "two",
+                "response": {"status_code": 200, "body": _chat_body()},
+                "error": None,
+            },
+        ],
+        "has_more": False,
+        "next_cursor": None,
+    }
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=body))
+    ) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        with pytest.raises(CamlockError) as caught:
+            client.batch_results(_ENV, _BATCH_ID, limit=1)
+    _safe_error(caught.value, ErrorCode.INVALID_RESPONSE, 200)
+
+
+def test_batch_results_checks_all_custom_ids_before_parsing_any_item(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def unexpected_validation(*args: object) -> None:
+        pytest.fail("item validation ran before all custom_ids were checked")
+
+    monkeypatch.setattr("camlock._schema.BatchSchemaValidator.validate", unexpected_validation)
+    schema = {"type": "object", "properties": {"value": {"pattern": "^[a-z]+$"}}}
+    body = {
+        "data": [
+            {
+                "custom_id": "valid",
+                "response": {"status_code": 200, "body": _chat_body('{"value":"word"}')},
+                "error": None,
+            },
+            {"custom_id": " ", "response": None, "error": None},
+        ],
+        "has_more": False,
+        "next_cursor": None,
+    }
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=body))
+    ) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        with pytest.raises(CamlockError) as caught:
+            client.batch_results(_ENV, _BATCH_ID, schema=schema)
+    _safe_error(caught.value, ErrorCode.INVALID_RESPONSE, 200)
+
+
+def _regex_schema_page(texts: list[str]) -> dict[str, Any]:
+    return {
+        "data": [
+            {
+                "custom_id": f"item-{index}",
+                "response": {"status_code": 200, "body": _chat_body(text)},
+                "error": None,
+            }
+            for index, text in enumerate(texts)
+        ],
+        "has_more": False,
+        "next_cursor": None,
+    }
+
+
+def test_batch_results_validation_unavailable_fails_the_whole_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    schema = {"type": "object", "properties": {"value": {"pattern": "^word$"}}}
+    monkeypatch.setattr("camlock._schema._WORKER_ENTRY", "raise SystemExit(1)")
+    body = _regex_schema_page(['{"value":"word"}'])
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=body))
+    ) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        with pytest.raises(CamlockError) as caught:
+            client.batch_results(_ENV, _BATCH_ID, schema=schema)
+    _safe_error(caught.value, ErrorCode.VALIDATION_UNAVAILABLE, 200)
+
+
+def test_batch_results_worker_timeout_is_an_isolated_item_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    schema = {"type": "object", "properties": {"value": {"pattern": "^word$"}}}
+    monkeypatch.setattr("camlock._schema._WORKER_ENTRY", "import time; time.sleep(10)")
+    monkeypatch.setattr("camlock._schema._VALIDATION_TIMEOUT", 0.1)
+    body = _regex_schema_page(['{"value":"word"}', '{"value":"word"}'])
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=body))
+    ) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        page = client.batch_results(_ENV, _BATCH_ID, schema=schema)
+    first, second = page.results
+    assert first.error is ErrorCode.TIMEOUT
+    assert first.completion is None
+    assert second.error is ErrorCode.TIMEOUT
+
+
+def test_batch_results_regex_items_share_one_warm_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    schema = {"type": "object", "properties": {"value": {"pattern": "^[a-z]+$"}}}
+    popen_calls = 0
+    real_popen = subprocess.Popen
+
+    def counting_popen(*args: Any, **kwargs: Any) -> Any:
+        nonlocal popen_calls
+        popen_calls += 1
+        return real_popen(*args, **kwargs)
+
+    monkeypatch.setattr("camlock._schema.subprocess.Popen", counting_popen)
+    body = _regex_schema_page(['{"value":"word"}'] * 12)
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=body))
+    ) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        page = client.batch_results(_ENV, _BATCH_ID, schema=schema)
+
+    assert len(page.results) == 12
+    assert all(result.error is None for result in page.results)
+    assert all(
+        result.completion is not None and result.completion.parsed == {"value": "word"}
+        for result in page.results
+    )
+    assert popen_calls == 1
+
+
+def test_batch_results_backtracking_item_is_isolated_and_next_item_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    schema = {
+        "type": "object",
+        "properties": {"value": {"pattern": "^([a-z]+)*$"}},
+    }
+    monkeypatch.setattr("camlock._schema._VALIDATION_TIMEOUT", 1.5)
+    adversarial = '{"value":"' + "a" * 5000 + '!"}'
+    body = _regex_schema_page([adversarial, '{"value":"word"}'])
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=body))
+    ) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        page = client.batch_results(_ENV, _BATCH_ID, schema=schema, timeout=10.0)
+    first, second = page.results
+    assert first.error is ErrorCode.TIMEOUT
+    assert first.completion is None
+    assert second.error is None
+    assert second.completion is not None
+    assert second.completion.parsed == {"value": "word"}
+
+
+def test_batch_results_deeply_nested_output_is_an_isolated_item_error() -> None:
+    schema = {
+        "type": "object",
+        "$ref": "#/$defs/node",
+        "$defs": {
+            "node": {
+                "type": "object",
+                "properties": {"child": {"$ref": "#/$defs/node"}},
+                "additionalProperties": False,
+            }
+        },
+    }
+    depth = 2000
+    nested = '{"child":' * depth + "{}" + "}" * depth
+    body = {
+        "data": [
+            {
+                "custom_id": "deep",
+                "response": {"status_code": 200, "body": _chat_body(nested)},
+                "error": None,
+            },
+            {
+                "custom_id": "shallow",
+                "response": {"status_code": 200, "body": _chat_body('{"child":{}}')},
+                "error": None,
+            },
+        ],
+        "has_more": False,
+        "next_cursor": None,
+    }
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=body))
+    ) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        page = client.batch_results(_ENV, _BATCH_ID, schema=schema)
+    deep, shallow = page.results
+    assert deep.error is ErrorCode.INVALID_STRUCTURED_OUTPUT
+    assert deep.completion is None
+    assert shallow.error is None
+    assert shallow.completion is not None
+
+
+def test_hostile_str_subclass_cursor_and_item_id_are_normalized() -> None:
+    sent: list[httpx.Request] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(202, json={"id": _BATCH_ID, "status": "validating"})
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        client.submit_batch(
+            _ENV, "labels", [BatchRequest(_HostileKey("item-id"), [Message("user", "x")])]
+        )
+    payload = json.loads(sent[0].content)
+    assert payload["requests"][0]["custom_id"] == "item-id"
+    assert type(payload["requests"][0]["custom_id"]) is str
+
+    params: list[httpx.URL] = []
+
+    def send_results(request: httpx.Request) -> httpx.Response:
+        params.append(request.url)
+        return httpx.Response(200, json={"data": [], "has_more": False, "next_cursor": None})
+
+    with httpx.Client(transport=httpx.MockTransport(send_results)) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        client.batch_results(_ENV, _BATCH_ID, cursor=cast(str, _HostileKey("cursor-value")))
+    assert params[0].params["cursor"] == "cursor-value"
+
+
+@pytest.mark.parametrize(
+    ("overrides", "code"),
+    [
+        ({"settings": None}, ErrorCode.INVALID_SETTINGS),
+        ({"kwargs": {"cursor": " "}}, ErrorCode.INVALID_REQUEST),
+        ({"kwargs": {"cursor": 7}}, ErrorCode.INVALID_REQUEST),
+        ({"kwargs": {"limit": 0}}, ErrorCode.INVALID_REQUEST),
+        ({"kwargs": {"limit": 1001}}, ErrorCode.INVALID_REQUEST),
+        ({"kwargs": {"limit": True}}, ErrorCode.INVALID_REQUEST),
+        ({"kwargs": {"limit": 2.0}}, ErrorCode.INVALID_REQUEST),
+        ({"kwargs": {"timeout": 0}}, ErrorCode.INVALID_REQUEST),
+        ({"kwargs": {"schema": {"type": "array"}}}, ErrorCode.INVALID_SCHEMA),
+    ],
+)
+def test_invalid_batch_results_arguments_fail_before_key_lookup_or_transport(
+    overrides: dict[str, Any], code: ErrorCode
+) -> None:
+    arguments = {"settings": _APP, "batch_id": _BATCH_ID, "kwargs": {}, **overrides}
+    kwargs = dict(arguments.pop("kwargs"))
+    with httpx.Client(transport=httpx.MockTransport(_no_request)) as transport:
+        client = Client(_TASKS, key_store=BrokenStore(), http_client=transport)
+        with pytest.raises(CamlockError) as caught:
+            client.batch_results(**arguments, **kwargs)
+    _safe_error(caught.value, code)
+
+
+@pytest.mark.parametrize("case", _CASES["batch_cancel_responses"], ids=lambda case: case["name"])
+def test_cancel_batch_response_cases(case: dict[str, Any]) -> None:
+    transport, requests = _batch_transport(case)
+    with transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        if "error" in case:
+            with pytest.raises(CamlockError) as caught:
+                client.cancel_batch(_ENV, _BATCH_ID)
+            _safe_error(caught.value, ErrorCode(case["error"]), case["status"])
+            assert caught.value.retry_after == case.get("retry_after")
+        else:
+            job = client.cancel_batch(_ENV, _BATCH_ID)
+            assert job == _expected_batch_job(case["expected"])
+
+    (request,) = requests
+    assert (request.method, str(request.url)) == ("POST", f"{_BATCH_URL}/cancel")
+    assert request.headers["Authorization"] == f"Bearer {_KEY}"
+    assert request.extensions["timeout"] == {
+        name: 10.0 for name in ("connect", "read", "write", "pool")
+    }
+
+
+@pytest.mark.parametrize("case", _CASES["batch_delete_responses"], ids=lambda case: case["name"])
+def test_delete_batch_response_cases(case: dict[str, Any]) -> None:
+    transport, requests = _batch_transport(case)
+    with transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        if "error" in case:
+            with pytest.raises(CamlockError) as caught:
+                client.delete_batch(_ENV, _BATCH_ID)
+            _safe_error(caught.value, ErrorCode(case["error"]), case["status"])
+            assert caught.value.retry_after == case.get("retry_after")
+        else:
+            assert cast("object", client.delete_batch(_ENV, _BATCH_ID)) is None
+
+    (request,) = requests
+    assert (request.method, str(request.url)) == ("DELETE", _BATCH_URL)
+    assert request.headers["Authorization"] == f"Bearer {_KEY}"
+    assert request.extensions["timeout"] == {
+        name: 10.0 for name in ("connect", "read", "write", "pool")
+    }
+
+
+def test_batch_methods_use_the_selected_app_key_and_custom_timeouts() -> None:
+    store = MemoryStore("synthetic-app-key")
+    seen: list[tuple[str, str, dict[str, float]]] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, str(request.url), dict(request.extensions["timeout"])))
+        assert request.headers["Authorization"] == "Bearer synthetic-app-key"
+        if request.method == "DELETE":
+            return httpx.Response(
+                200,
+                json={
+                    "id": _BATCH_ID,
+                    "object": "batch",
+                    "deletion": {
+                        "openrouter": "deleted",
+                        "upstream": {"provider": "OpenAI", "status": "unsupported"},
+                    },
+                },
+            )
+        if request.url.path.endswith("/results"):
+            return httpx.Response(200, json={"data": [], "has_more": False, "next_cursor": None})
+        return httpx.Response(200, json={"id": _BATCH_ID, "status": "in_progress"})
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client(_TASKS, key_store=store, environ={}, http_client=transport)
+        client.batch_status(_APP, _BATCH_ID, timeout=2.5)
+        client.batch_results(_APP, _BATCH_ID, timeout=4.5)
+        client.cancel_batch(_APP, _BATCH_ID, timeout=1.5)
+        client.delete_batch(_APP, _BATCH_ID, timeout=0.5)
+
+    assert [entry[:2] for entry in seen] == [
+        ("GET", _BATCH_URL),
+        ("GET", f"{_BATCH_URL}/results"),
+        ("POST", f"{_BATCH_URL}/cancel"),
+        ("DELETE", _BATCH_URL),
+    ]
+    for entry, timeout in zip(seen, (2.5, 4.5, 1.5, 0.5), strict=True):
+        assert entry[2] == {name: timeout for name in ("connect", "read", "write", "pool")}
+    assert store.actions == [("get", _PROVIDER, None)] * 4
+
+
+def test_batch_results_page_budget_exhaustion_raises_page_level_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    schema = {"type": "object", "properties": {"value": {"pattern": "^word$"}}}
+    monkeypatch.setattr("camlock._schema._WORKER_ENTRY", "import time; time.sleep(10)")
+    monkeypatch.setattr("camlock._schema._VALIDATION_TIMEOUT", 3.0)
+    body = _regex_schema_page(['{"value":"word"}'])
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=body))
+    ) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        with pytest.raises(CamlockError) as caught:
+            client.batch_results(_ENV, _BATCH_ID, schema=schema, timeout=0.2)
+    _safe_error(caught.value, ErrorCode.TIMEOUT, 200)
+
+    body = _regex_schema_page(['{"value":"word"}', '{"value":"word"}'])
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=body))
+    ) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        started = time.monotonic()
+        with pytest.raises(CamlockError) as caught:
+            client.batch_results(_ENV, _BATCH_ID, schema=schema, timeout=0.2)
+        elapsed = time.monotonic() - started
+    _safe_error(caught.value, ErrorCode.TIMEOUT, 200)
+    assert elapsed < 2.0
+
+
+def test_batch_results_stalled_worker_does_not_block_on_large_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    schema = {"type": "object", "properties": {"value": {"pattern": "^word$"}}}
+    monkeypatch.setattr("camlock._schema._WORKER_ENTRY", "import time; time.sleep(4)")
+    monkeypatch.setattr("camlock._schema._VALIDATION_TIMEOUT", 0.2)
+    large_text = '{"value":"' + "w" * 300_000 + '"}'
+    body = _regex_schema_page([large_text])
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=body))
+    ) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        started = time.monotonic()
+        page = client.batch_results(_ENV, _BATCH_ID, schema=schema)
+        elapsed = time.monotonic() - started
+    (result,) = page.results
+    assert result.error is ErrorCode.TIMEOUT
+    assert elapsed < 3.0
+
+
+def test_batch_results_accepts_exactly_limit_items() -> None:
+    body = {
+        "data": [
+            {
+                "custom_id": "one",
+                "response": {"status_code": 200, "body": _chat_body()},
+                "error": None,
+            },
+            {
+                "custom_id": "two",
+                "response": {"status_code": 200, "body": _chat_body()},
+                "error": None,
+            },
+        ],
+        "has_more": False,
+        "next_cursor": None,
+    }
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=body))
+    ) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        page = client.batch_results(_ENV, _BATCH_ID, limit=2)
+    assert len(page.results) == 2
+    assert all(result.error is None for result in page.results)
+
+
+def test_batch_results_deeply_nested_output_isolated_in_regex_worker() -> None:
+    schema = {
+        "type": "object",
+        "$ref": "#/$defs/node",
+        "$defs": {
+            "node": {
+                "type": "object",
+                "properties": {
+                    "child": {"$ref": "#/$defs/node"},
+                    "name": {"type": "string", "pattern": "^[a-z]+$"},
+                },
+                "additionalProperties": False,
+            }
+        },
+    }
+    depth = 2000
+    nested = '{"child":' * depth + "{}" + "}" * depth
+    body = {
+        "data": [
+            {
+                "custom_id": "deep",
+                "response": {"status_code": 200, "body": _chat_body(nested)},
+                "error": None,
+            },
+            {
+                "custom_id": "shallow",
+                "response": {"status_code": 200, "body": _chat_body('{"child":{}}')},
+                "error": None,
+            },
+        ],
+        "has_more": False,
+        "next_cursor": None,
+    }
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=body))
+    ) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        page = client.batch_results(_ENV, _BATCH_ID, schema=schema)
+    deep, shallow = page.results
+    assert deep.error is not None
+    assert deep.completion is None
+    assert shallow.error is None
+    assert shallow.completion is not None
+
+
+@pytest.mark.parametrize(
+    ("error_type", "code"),
+    [
+        ("authentication", ErrorCode.KEY_REJECTED),
+        ("permission_denied", ErrorCode.FORBIDDEN),
+        ("payment_required", ErrorCode.CREDITS_REQUIRED),
+        ("rate_limit_exceeded", ErrorCode.RATE_LIMITED),
+        ("timeout", ErrorCode.TIMEOUT),
+        ("invalid_request", ErrorCode.INVALID_REQUEST),
+        ("content_policy_violation", ErrorCode.CONTENT_FILTERED),
+        ("refusal", ErrorCode.CONTENT_FILTERED),
+        ("context_length_exceeded", ErrorCode.INVALID_REQUEST),
+        ("max_tokens_exceeded", ErrorCode.INVALID_REQUEST),
+        ("token_limit_exceeded", ErrorCode.INVALID_REQUEST),
+        ("string_too_long", ErrorCode.INVALID_REQUEST),
+        ("invalid_prompt", ErrorCode.INVALID_REQUEST),
+        ("payload_too_large", ErrorCode.INVALID_REQUEST),
+        ("unprocessable", ErrorCode.INVALID_REQUEST),
+        ("invalid_image", ErrorCode.INVALID_REQUEST),
+        ("image_too_large", ErrorCode.INVALID_REQUEST),
+        ("image_too_small", ErrorCode.INVALID_REQUEST),
+        ("unsupported_image_format", ErrorCode.INVALID_REQUEST),
+        ("image_not_found", ErrorCode.INVALID_REQUEST),
+        ("image_download_failed", ErrorCode.INVALID_REQUEST),
+        ("precondition_failed", ErrorCode.INVALID_REQUEST),
+        ("not_found", ErrorCode.INVALID_REQUEST),
+    ],
+)
+def test_batch_item_error_type_table(error_type: str, code: ErrorCode) -> None:
+    body = {
+        "data": [
+            {
+                "custom_id": "item",
+                "response": None,
+                "error": {
+                    "type": "api_error",
+                    "message": _KEY,
+                    "param": None,
+                    "error_type": error_type,
+                },
+            }
+        ],
+        "has_more": False,
+        "next_cursor": None,
+    }
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=body))
+    ) as transport:
+        client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
+        page = client.batch_results(_ENV, _BATCH_ID)
+    (result,) = page.results
+    assert result.error is code
+    assert result.completion is None

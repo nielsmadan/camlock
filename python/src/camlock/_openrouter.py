@@ -4,6 +4,7 @@ import re
 import struct
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
+from dataclasses import dataclass
 from decimal import Decimal
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, assert_never
@@ -13,6 +14,11 @@ import httpx
 
 from ._json import finite_float, read_json_object
 from .contracts import (
+    BatchCounts,
+    BatchJob,
+    BatchResult,
+    BatchResultsPage,
+    BatchStatus,
     Choice,
     Completion,
     Decision,
@@ -31,7 +37,7 @@ from .contracts import (
 from .errors import CamlockError, ErrorCode
 
 if TYPE_CHECKING:
-    from ._schema import PreparedSchema
+    from ._schema import BatchSchemaValidator, PreparedSchema
 
 _API_URL = "https://openrouter.ai/api"
 _CONNECTION_TIMEOUT = 10.0
@@ -71,6 +77,50 @@ _PROVIDER_ERRORS = MappingProxyType(
         "refusal": ErrorCode.CONTENT_FILTERED,
     }
 )
+_BATCH_ITEM_ERRORS = MappingProxyType(
+    {
+        **_PROVIDER_ERRORS,
+        "context_length_exceeded": ErrorCode.INVALID_REQUEST,
+        "max_tokens_exceeded": ErrorCode.INVALID_REQUEST,
+        "token_limit_exceeded": ErrorCode.INVALID_REQUEST,
+        "string_too_long": ErrorCode.INVALID_REQUEST,
+        "invalid_prompt": ErrorCode.INVALID_REQUEST,
+        "payload_too_large": ErrorCode.INVALID_REQUEST,
+        "unprocessable": ErrorCode.INVALID_REQUEST,
+        "invalid_image": ErrorCode.INVALID_REQUEST,
+        "image_too_large": ErrorCode.INVALID_REQUEST,
+        "image_too_small": ErrorCode.INVALID_REQUEST,
+        "unsupported_image_format": ErrorCode.INVALID_REQUEST,
+        "image_not_found": ErrorCode.INVALID_REQUEST,
+        "image_download_failed": ErrorCode.INVALID_REQUEST,
+        "precondition_failed": ErrorCode.INVALID_REQUEST,
+        "not_found": ErrorCode.INVALID_REQUEST,
+    }
+)
+_BATCH_STATUSES = MappingProxyType(
+    {
+        "validating": BatchStatus.PENDING,
+        "in_progress": BatchStatus.IN_PROGRESS,
+        "finalizing": BatchStatus.IN_PROGRESS,
+        "cancelling": BatchStatus.CANCELLING,
+        "completed": BatchStatus.COMPLETED,
+        "failed": BatchStatus.FAILED,
+        "expired": BatchStatus.EXPIRED,
+        "cancelled": BatchStatus.CANCELLED,
+    }
+)
+_SUBMIT_REMAP = MappingProxyType({413: ErrorCode.INVALID_REQUEST})
+_STATUS_REMAP = MappingProxyType({404: ErrorCode.BATCH_NOT_FOUND, 410: ErrorCode.BATCH_EXPIRED})
+_RESULTS_REMAP = MappingProxyType(
+    {
+        404: ErrorCode.BATCH_NOT_FOUND,
+        409: ErrorCode.BATCH_NOT_READY,
+        410: ErrorCode.BATCH_EXPIRED,
+        413: ErrorCode.INVALID_RESPONSE,
+    }
+)
+_CANCEL_REMAP = MappingProxyType({404: ErrorCode.BATCH_NOT_FOUND, 409: ErrorCode.INVALID_REQUEST})
+_DELETE_REMAP = MappingProxyType({404: ErrorCode.BATCH_NOT_FOUND, 409: ErrorCode.BATCH_NOT_READY})
 
 
 def _retry_after(response: httpx.Response) -> float | None:
@@ -122,6 +172,7 @@ def _request(
     payload: dict[str, Any] | None = None,
     params: dict[str, str] | None = None,
     parse_float: Callable[[str], float] = finite_float,
+    is_embedded_error: Callable[[dict[str, Any]], bool] | None = None,
 ) -> tuple[dict[str, Any], int]:
     headers = {"Accept": "application/json", "Accept-Encoding": "identity"}
     try:
@@ -172,6 +223,15 @@ def _request(
     if status is None:
         raise CamlockError(error)
     details = result.get("error") if result is not None else None
+    if (
+        details is not None
+        and is_embedded_error is not None
+        and 200 <= status < 300
+        and not client_rejected_response
+        and result is not None
+        and not is_embedded_error(result)
+    ):
+        details = None
     if client_rejected_response or not 200 <= status < 300 or details is not None:
         retry_after = None if 200 <= status < 300 or response is None else _retry_after(response)
         failure = _provider_error(status, details, retry_after)
@@ -416,7 +476,7 @@ def _completion_fields(result: dict[str, Any], status: int) -> tuple[str, str]:
     return model, text
 
 
-def _token_count(value: object) -> int | None:
+def _nonnegative_int(value: object) -> int | None:
     return value if type(value) is int and value >= 0 else None
 
 
@@ -444,13 +504,13 @@ def _usage(
     completion = None
     reasoning = None
     if completion_field is not None:
-        completion = _token_count(usage.get(completion_field))
+        completion = _nonnegative_int(usage.get(completion_field))
         details = usage.get(f"{completion_field}_details")
-        reasoning = _token_count(
+        reasoning = _nonnegative_int(
             details.get("reasoning_tokens") if isinstance(details, dict) else None
         )
     return Usage(
-        prompt_tokens=_token_count(usage.get(prompt_field)),
+        prompt_tokens=_nonnegative_int(usage.get(prompt_field)),
         completion_tokens=completion,
         reasoning_tokens=reasoning,
         cost=_nonnegative_float(usage.get("cost")),
@@ -473,6 +533,39 @@ def _routing(privacy: Privacy, *, require_parameters: bool = False) -> dict[str,
     return provider or None
 
 
+def _completion_body(
+    model: str,
+    messages: list[dict[str, str]],
+    schema: "PreparedSchema | None",
+    reasoning_effort: ReasoningEffort | None,
+    max_tokens: int | None,
+) -> dict[str, Any]:
+    body: dict[str, Any] = {"model": model, "messages": messages, "stream": False}
+    if reasoning_effort is not None:
+        body["reasoning"] = {"effort": reasoning_effort.value}
+    if max_tokens is not None:
+        body["max_tokens"] = max_tokens
+    if schema is not None:
+        body["response_format"] = {
+            "type": "json_schema",
+            "json_schema": {"name": "camlock_response", "strict": True, "schema": schema.wire},
+        }
+    return body
+
+
+def _completion_result(
+    result: dict[str, Any], schema: "PreparedSchema | None", status: int
+) -> Completion:
+    actual_model, text = _completion_fields(result, status)
+    parsed = None
+    if schema is not None:
+        from ._schema import structured_result
+
+        parsed = structured_result(text, schema, status)
+    usage = _usage(result, prompt_field="prompt_tokens", completion_field="completion_tokens")
+    return Completion(Provider.OPENROUTER, actual_model, text, parsed, usage)
+
+
 def complete(
     http_client: httpx.Client | None,
     api_key: str,
@@ -485,29 +578,13 @@ def complete(
     reasoning_effort: ReasoningEffort | None = None,
     max_tokens: int | None = None,
 ) -> Completion:
-    payload: dict[str, Any] = {"model": model, "messages": messages, "stream": False}
-    if reasoning_effort is not None:
-        payload["reasoning"] = {"effort": reasoning_effort.value}
-    if max_tokens is not None:
-        payload["max_tokens"] = max_tokens
-    if schema is not None:
-        payload["response_format"] = {
-            "type": "json_schema",
-            "json_schema": {"name": "camlock_response", "strict": True, "schema": schema.wire},
-        }
+    payload = _completion_body(model, messages, schema, reasoning_effort, max_tokens)
     if (routing := _routing(privacy, require_parameters=schema is not None)) is not None:
         payload["provider"] = routing
     result, status = _request(
         http_client, api_key, "POST", "v1/chat/completions", timeout, payload=payload
     )
-    actual_model, text = _completion_fields(result, status)
-    parsed = None
-    if schema is not None:
-        from ._schema import structured_result
-
-        parsed = structured_result(text, schema, status)
-    usage = _usage(result, prompt_field="prompt_tokens", completion_field="completion_tokens")
-    return Completion(Provider.OPENROUTER, actual_model, text, parsed, usage)
+    return _completion_result(result, schema, status)
 
 
 def _decision_answers(
@@ -729,3 +806,295 @@ def rerank(
     results = _ranked_documents(result.get("results"), len(documents), limit, status)
     usage = _usage(result, prompt_field="total_tokens", completion_field=None)
     return Ranking(Provider.OPENROUTER, actual_model, results, usage)
+
+
+@dataclass(frozen=True, slots=True)
+class _BatchItem:
+    id: str
+    messages: list[dict[str, str]]
+    reasoning_effort: ReasoningEffort | None
+    max_output_tokens: int | None
+
+
+def _is_non_batch_error(result: dict[str, Any]) -> bool:
+    if isinstance(result.get("id"), str) and result.get("status") == "failed":
+        return False
+    return result.get("error") is not None
+
+
+def validate_batch_privacy(privacy: Privacy) -> None:
+    match privacy:
+        case Privacy.ZDR:
+            raise CamlockError(ErrorCode.PRIVACY_UNAVAILABLE)
+        case Privacy.STANDARD | Privacy.NO_TRAINING:
+            pass
+        case _:
+            assert_never(privacy)
+
+
+def _batch_item_error(error: object) -> ErrorCode:
+    if not isinstance(error, dict):
+        return ErrorCode.INVALID_RESPONSE
+    error_type = error.get("error_type")
+    if isinstance(error_type, str) and error_type in _BATCH_ITEM_ERRORS:
+        return _BATCH_ITEM_ERRORS[error_type]
+    metadata = error.get("metadata")
+    if isinstance(metadata, dict):
+        nested_type = metadata.get("error_type")
+        if isinstance(nested_type, str) and nested_type in _BATCH_ITEM_ERRORS:
+            return _BATCH_ITEM_ERRORS[nested_type]
+    numeric = error.get("code")
+    if type(numeric) is int and numeric in _STATUS_ERRORS:
+        return _STATUS_ERRORS[numeric]
+    if error.get("type") == "invalid_request_error":
+        return ErrorCode.INVALID_REQUEST
+    return ErrorCode.PROVIDER_ERROR
+
+
+def _batch_counts(value: object) -> BatchCounts | None:
+    if not isinstance(value, dict):
+        return None
+    total = _nonnegative_int(value.get("total"))
+    completed = _nonnegative_int(value.get("completed"))
+    failed = _nonnegative_int(value.get("failed"))
+    if total is None or completed is None or failed is None:
+        return None
+    return BatchCounts(total, completed, failed)
+
+
+def _batch_job(result: dict[str, Any], status: int) -> BatchJob:
+    job_id = _nonblank_string(result.get("id"))
+    raw_status = result.get("status")
+    batch_status = _BATCH_STATUSES.get(raw_status) if isinstance(raw_status, str) else None
+    if job_id is None or batch_status is None:
+        raise CamlockError(ErrorCode.INVALID_RESPONSE, status_code=status)
+    usage = _usage(result, prompt_field="prompt_tokens", completion_field="completion_tokens")
+    return BatchJob(
+        provider=Provider.OPENROUTER,
+        id=job_id,
+        status=batch_status,
+        model=_nonblank_string(result.get("model")),
+        counts=_batch_counts(result.get("request_counts")),
+        created_at=_nonnegative_int(result.get("created_at")),
+        expires_at=_nonnegative_int(result.get("expires_at")),
+        finalized_at=_nonnegative_int(result.get("finalized_at")),
+        usage=usage,
+    )
+
+
+def _batch_request(
+    http_client: httpx.Client | None,
+    api_key: str,
+    method: str,
+    path: str,
+    timeout: float,
+    *,
+    remap: Mapping[int, ErrorCode],
+    payload: dict[str, Any] | None = None,
+    params: dict[str, str] | None = None,
+    is_embedded_error: Callable[[dict[str, Any]], bool] | None = None,
+) -> tuple[dict[str, Any], int]:
+    response: tuple[dict[str, Any], int] | CamlockError
+    try:
+        response = _request(
+            http_client,
+            api_key,
+            method,
+            path,
+            timeout,
+            payload=payload,
+            params=params,
+            is_embedded_error=is_embedded_error,
+        )
+    except CamlockError as error:
+        response = error
+    if isinstance(response, CamlockError):
+        mapped = remap.get(response.status_code or 0)
+        if mapped is not None:
+            raise CamlockError(
+                mapped, status_code=response.status_code, retry_after=response.retry_after
+            )
+        raise response
+    return response
+
+
+def submit_batch(
+    http_client: httpx.Client | None,
+    api_key: str,
+    model: str,
+    items: list[_BatchItem],
+    schema: "PreparedSchema | None",
+    timeout: float,
+    *,
+    privacy: Privacy,
+) -> BatchJob:
+    validate_batch_privacy(privacy)
+    entries = [
+        {
+            "custom_id": item.id,
+            "body": _completion_body(
+                model, item.messages, schema, item.reasoning_effort, item.max_output_tokens
+            ),
+        }
+        for item in items
+    ]
+    payload: dict[str, Any] = {
+        "endpoint": "/v1/chat/completions",
+        "model": model,
+        "requests": entries,
+    }
+    result, status = _batch_request(
+        http_client,
+        api_key,
+        "POST",
+        "v1/batches",
+        timeout,
+        remap=_SUBMIT_REMAP,
+        payload=payload,
+        is_embedded_error=_is_non_batch_error,
+    )
+    return _batch_job(result, status)
+
+
+def batch_status(
+    http_client: httpx.Client | None, api_key: str, batch_id: str, timeout: float
+) -> BatchJob:
+    result, status = _batch_request(
+        http_client,
+        api_key,
+        "GET",
+        f"v1/batches/{batch_id}",
+        timeout,
+        remap=_STATUS_REMAP,
+        is_embedded_error=_is_non_batch_error,
+    )
+    return _batch_job(result, status)
+
+
+def _batch_completion(
+    body: dict[str, Any], validator: "BatchSchemaValidator | None", status: int
+) -> Completion:
+    actual_model, text = _completion_fields(body, status)
+    parsed = validator.validate(text, status) if validator is not None else None
+    usage = _usage(body, prompt_field="prompt_tokens", completion_field="completion_tokens")
+    return Completion(Provider.OPENROUTER, actual_model, text, parsed, usage)
+
+
+def _batch_result_item(
+    item: dict[str, Any], custom_id: str, validator: "BatchSchemaValidator | None"
+) -> BatchResult:
+    item_response = item.get("response")
+    item_error = item.get("error")
+    if (item_response is None) == (item_error is None):
+        return BatchResult(custom_id, None, ErrorCode.INVALID_RESPONSE, None)
+    if item_error is not None:
+        return BatchResult(custom_id, None, _batch_item_error(item_error), None)
+    status = item_response.get("status_code") if isinstance(item_response, dict) else None
+    if not isinstance(item_response, dict) or type(status) is not int or not 100 <= status <= 599:
+        return BatchResult(custom_id, None, ErrorCode.INVALID_RESPONSE, None)
+    body = item_response.get("body")
+    if not 200 <= status < 300:
+        details = body.get("error") if isinstance(body, dict) else None
+        return BatchResult(custom_id, None, _provider_error(status, details).code, status)
+    if not isinstance(body, dict):
+        return BatchResult(custom_id, None, ErrorCode.INVALID_RESPONSE, status)
+    body_error = body.get("error")
+    if body_error is not None:
+        return BatchResult(custom_id, None, _provider_error(status, body_error).code, status)
+    completion: Completion | CamlockError
+    try:
+        completion = _batch_completion(body, validator, status)
+    except CamlockError as error:
+        completion = error
+    if isinstance(completion, CamlockError):
+        if completion.code is ErrorCode.VALIDATION_UNAVAILABLE or (
+            completion.code is ErrorCode.TIMEOUT
+            and validator is not None
+            and validator.budget_exhausted
+        ):
+            raise completion
+        return BatchResult(custom_id, None, completion.code, status)
+    return BatchResult(custom_id, completion, None, status)
+
+
+def batch_results(
+    http_client: httpx.Client | None,
+    api_key: str,
+    batch_id: str,
+    schema: "PreparedSchema | None",
+    timeout: float,
+    *,
+    cursor: str | None = None,
+    limit: int | None = None,
+) -> BatchResultsPage:
+    params = {}
+    if cursor is not None:
+        params["cursor"] = cursor
+    if limit is not None:
+        params["limit"] = str(limit)
+    result, status = _batch_request(
+        http_client,
+        api_key,
+        "GET",
+        f"v1/batches/{batch_id}/results",
+        timeout,
+        remap=_RESULTS_REMAP,
+        params=params or None,
+    )
+    data = _data_list(result, status)
+    if limit is not None and len(data) > limit:
+        raise CamlockError(ErrorCode.INVALID_RESPONSE, status_code=status)
+    has_more = result.get("has_more")
+    next_cursor = result.get("next_cursor")
+    if (
+        not isinstance(has_more, bool)
+        or not (next_cursor is None or _nonblank_string(next_cursor) == next_cursor)
+        or (has_more and next_cursor is None)
+    ):
+        raise CamlockError(ErrorCode.INVALID_RESPONSE, status_code=status)
+    entries: list[tuple[dict[str, Any], str]] = []
+    seen: set[str] = set()
+    for item in data:
+        custom_id = _nonblank_string(item.get("custom_id")) if isinstance(item, dict) else None
+        if not isinstance(item, dict) or custom_id is None or custom_id in seen:
+            raise CamlockError(ErrorCode.INVALID_RESPONSE, status_code=status)
+        seen.add(custom_id)
+        entries.append((item, custom_id))
+    results: list[BatchResult] = []
+    if schema is not None:
+        from ._schema import BatchSchemaValidator
+
+        with BatchSchemaValidator(schema, page_timeout=timeout) as validator:
+            for item, custom_id in entries:
+                validator.check_budget(status)
+                results.append(_batch_result_item(item, custom_id, validator))
+            validator.check_budget(status)
+    else:
+        for item, custom_id in entries:
+            results.append(_batch_result_item(item, custom_id, None))
+    return BatchResultsPage(Provider.OPENROUTER, batch_id, tuple(results), has_more, next_cursor)
+
+
+def cancel_batch(
+    http_client: httpx.Client | None, api_key: str, batch_id: str, timeout: float
+) -> BatchJob:
+    result, status = _batch_request(
+        http_client,
+        api_key,
+        "POST",
+        f"v1/batches/{batch_id}/cancel",
+        timeout,
+        remap=_CANCEL_REMAP,
+        is_embedded_error=_is_non_batch_error,
+    )
+    return _batch_job(result, status)
+
+
+def delete_batch(
+    http_client: httpx.Client | None, api_key: str, batch_id: str, timeout: float
+) -> None:
+    result, status = _batch_request(
+        http_client, api_key, "DELETE", f"v1/batches/{batch_id}", timeout, remap=_DELETE_REMAP
+    )
+    if _nonblank_string(result.get("id")) is None:
+        raise CamlockError(ErrorCode.INVALID_RESPONSE, status_code=status)

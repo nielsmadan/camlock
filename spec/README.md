@@ -58,8 +58,9 @@ Each task has a unique nonblank name and chooses one model policy. A size uses
 Camlock's default for the selected provider. A provider-to-model map sends the
 configured model ID verbatim. Camlock reserves the three size names for the
 size policy. Use a concrete model ID when a task depends on model identity.
-Sizes apply to completions only. Every other request kind needs a concrete model
-ID and raises `invalid_task` for a size, before any key lookup or request.
+Sizes apply to synchronous and batch completions only. Every other request
+kind needs a concrete model ID and raises `invalid_task` for a size, before
+any key lookup or request.
 
 | Size | OpenRouter default |
 | --- | --- |
@@ -84,7 +85,9 @@ unless the account's privacy settings are "ZDR only". Those endpoints may
 retain prompts and responses to prevent abuse, never for training. Camlock
 never weakens the account's settings.
 
-Structured completions include `require_parameters: true` in the same
+For batch completions, `zdr` is rejected before key lookup or request and
+`no_training` sends no routing object; see [Batch completions](#batch-completions). Structured
+completions include `require_parameters: true` in the same
 `provider` object. Key checks carry no task routing fields. An HTTP 404 with
 `error.metadata.failed_routing_step` equal to `"Filter by Data Policy"` raises
 `privacy_unavailable`; the same body inside a 200 envelope whose embedded
@@ -134,6 +137,120 @@ A future ringleader adapter can make its existing enrichment, harvest, and
 label schemas strict-compatible by closing each object, including the objects
 inside label arrays. Circus can then use Camlock through ringleader, with its
 own setup UI calling the programmatic API.
+
+## Batch completions
+
+`submit_batch` sends a nonempty list of `BatchRequest` items to
+`POST /api/v1/batches` for asynchronous completion processing. Each item has a
+unique nonblank `id` (sent as `custom_id`), its own messages, and optional
+`reasoning_effort` and `max_output_tokens` that fall back to the call-level
+values. The request payload carries `endpoint` (`/v1/chat/completions`),
+`model`, and `requests` in that order, with `requests` serialized as the final
+JSON key. Each item body mirrors a synchronous completion: `model`,
+`messages`, `stream: false`, and the optional reasoning, token cap, and
+`response_format` fields. Batch tasks may use a model size or a pinned model
+ID. OpenRouter documents that batch endpoints do not train on data and its
+batch `provider` object does not accept privacy fields (`data_collection` or
+`zdr`), so `standard` and `no_training` tasks send no routing object. A `zdr`
+task raises `privacy_unavailable` before any key lookup or network request,
+because no batch routing can enforce it. Batch submissions cannot send
+`provider.require_parameters`, so strict schema enforcement happens locally
+when results are read rather than during generation. An HTTP 413 response
+raises `invalid_request` (the batch payload was too large); a 404 with
+`error.metadata.failed_routing_step` equal to `"Filter by Data Policy"` raises
+`privacy_unavailable` as for other requests. A duplicate or blank item ID, an
+empty or non-sequence `requests` argument, an item that is not a
+`BatchRequest`, invalid item messages or options, and an invalid schema all
+fail before any key lookup or network request. `submit_batch` has no
+idempotency key: a `timeout`, `network_error`, or 5xx response is ambiguous
+because the batch may have been created, so hosts must not retry blindly. A
+brief window after a successful submission can answer `batch_status` with
+`batch_not_found` while the batch registers.
+
+`batch_status` sends `GET /api/v1/batches/{batch_id}` and `cancel_batch` sends
+`POST /api/v1/batches/{batch_id}/cancel`; both return a `BatchJob`.
+`delete_batch` sends `DELETE /api/v1/batches/{batch_id}` and returns nothing.
+OpenRouter retains batch artifacts for 30 days; `delete_batch` removes the
+OpenRouter-held artifacts early and requests upstream deletion where the
+serving provider supports it. The batch ID must be a nonblank string without
+`/` and neither `.` nor `..`; anything else raises `invalid_request` before
+any network request.
+
+A `BatchJob` reports the provider, job ID, `BatchStatus`, and lenient optional
+fields: `model`, `counts` (only when `request_counts` holds nonnegative
+integers `total`, `completed`, and `failed`), `created_at`, `expires_at`,
+`finalized_at` (nonnegative integers), and `usage` (same rules as
+completions). OpenRouter's statuses map as `validating` to `pending`,
+`in_progress` and `finalizing` to `in_progress`, `cancelling` to
+`cancelling`, and `completed`, `failed`, `expired`, `cancelled` to the same
+names. `BatchStatus.is_terminal` is true for `completed`, `failed`,
+`expired`, and `cancelled`. A missing or blank job ID or an unknown status
+raises `invalid_response`. A `failed` batch arrives as HTTP 200 with a
+non-null `error` object: the envelope is accepted when `id` is a string and
+`status` is `"failed"`, because that error describes the batch itself. A 200
+envelope with an `error` and any other status, or with a missing `id` or
+`status`, keeps the embedded-error mapping. An inline `results` member is
+ignored; results come only from the results endpoint. A 404 raises
+`batch_not_found` on all three job endpoints, while a 410 raises
+`batch_expired` on `batch_status` only; on `cancel_batch` and `delete_batch` a
+410 keeps the generic status mapping. A 409 on `cancel_batch` raises
+`invalid_request` and means the batch already finished, is still validating,
+or the serving provider does not support cancellation. A 409 on
+`delete_batch` raises `batch_not_ready` and means the batch is still running,
+or it is a finished BYOK batch whose key is disabled or deleted. A delete
+response without a nonblank string `id` raises `invalid_response`.
+
+Once a batch completes, OpenRouter includes the full inline `results` array
+on `GET /api/v1/batches/{batch_id}`. For a large batch that array can exceed
+the 16 MiB body cap, so the status call itself fails as `invalid_response`.
+Camlock always ignores the inline array and reads results only from the
+results endpoint. Hosts with large batches should skip `batch_status` once
+they no longer need the counts and poll `batch_results` directly, waiting
+past `batch_not_ready`, in bounded pages.
+
+`batch_results` sends `GET /api/v1/batches/{batch_id}/results` with optional
+`cursor` and `limit` query parameters. `limit` is an integer from 1 to 1000
+and `cursor` a nonblank string; anything else raises `invalid_request` before
+any network request. A 404 raises `batch_not_found`, a 409 `batch_not_ready`
+(the batch has not finished), a 410 `batch_expired`, and a 413
+`invalid_response` (a single result row exceeded OpenRouter's 4 MiB row-byte
+budget, which is not fixable by lowering `limit`). Right after completion,
+results can briefly return `batch_not_ready` while they settle; a terminal
+batch with no output artifact returns an empty first page (`data` empty,
+`has_more` false), and the host should check `batch_status` once to
+distinguish failure, expiry, or cancellation. The response envelope must hold
+a `data` list, a boolean `has_more`, and a `next_cursor` that is absent or a
+nonblank string and present whenever `has_more` is true. When `len(data)`
+exceeds the requested `limit` the page raises `invalid_response`. Every
+`custom_id` in the page is validated for presence and uniqueness before any
+item is parsed or schema validation runs, so a malformed late item never
+triggers validation work for earlier ones. Any other envelope violation
+raises `invalid_response` for the whole page.
+
+Item outcomes are isolated: one bad item never fails the page. Each
+`BatchResult` carries the item's `custom_id` plus either a completion or an
+error (`ErrorCode`), with the item's `status_code` when one was reported. An
+item with both or neither of `response` and `error`, a malformed `response`,
+or a successful response that fails completion parsing becomes an item error
+(`invalid_response` or the parsing code, such as `incomplete_response`,
+`content_filtered`, `invalid_structured_output`, or `timeout`). An item
+`error` object maps in this order: a top-level `error_type` string found in
+the provider error table, then `metadata.error_type`, then a numeric `code`
+matching a known HTTP status, then `type` equal to `"invalid_request_error"`,
+with `provider_error` as the fallback; a non-dict `error` yields
+`invalid_response`. A non-2xx item response maps through the usual status and
+provider error rules. A 2xx response whose body is not an object yields
+`invalid_response`; one with an embedded `error` yields the embedded error's
+code. With a schema, a valid item populates `Completion.parsed`. Only
+`validation_unavailable` and exhaustion of the page's validation time budget
+fail the whole page; instance-dependent `invalid_schema` (such as deeply
+nested output against a recursive schema) is isolated onto the single item,
+as are all other per-item outcomes. Schema validation runs when the results
+are read, not when the batch is submitted, so reading without the schema used
+at submit time returns text without parsed output. The `timeout` bounds the
+page's regex validation budget in addition to the HTTP request, and
+regex-validated pages reuse one warmed validation worker instead of spawning
+one per item.
 
 ## Decisions
 
@@ -343,8 +460,8 @@ of seconds also exposes that delay. Camlock ignores the HTTP-date form.
 Errors omit credentials, request text, and raw provider responses.
 See [`privacy_unavailable` under Privacy](#privacy) for the data-policy error.
 Key checks, key status, catalog lookups, completions, decisions, choices,
-embeddings, and rankings accept response bodies up to 16 MiB with identity
-encoding.
+embeddings, rankings, batch jobs, and batch result pages accept response bodies
+up to 16 MiB with identity encoding.
 
 ## Conformance fixtures
 
@@ -356,8 +473,10 @@ The OpenRouter fixtures pair synthetic provider responses with expected
 results, errors, or retry delays. They cover key budgets and key errors under
 `key_status_responses`, completion request options, privacy routing errors,
 usage objects, binary decision answers, choice answers, embedding responses,
-rerank responses, model lookups under `model_info_responses`, and model lists
-under `model_list_responses`.
+rerank responses, model lookups under `model_info_responses`, model lists
+under `model_list_responses`, and batch jobs under `batch_submit_responses`,
+`batch_status_responses`, `batch_results_responses`, `batch_cancel_responses`,
+and `batch_delete_responses`.
 A case may carry `arguments`, keyword arguments merged over the test's defaults,
 and either `error` (with an optional `retry_after`) or `expected`, the result
 fields without `provider`, including `usage` as a field mapping or `null`.

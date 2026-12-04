@@ -2,6 +2,12 @@ from ._json import REJECTS_DUPLICATE_JSON_KEYS
 from .cli import configure_cli
 from .client import Client
 from .contracts import (
+    BatchCounts,
+    BatchJob,
+    BatchRequest,
+    BatchResult,
+    BatchResultsPage,
+    BatchStatus,
     Choice,
     Completion,
     ConnectionStatus,
@@ -31,6 +37,12 @@ from .keyring_store import KeyringStore
 
 __all__ = [
     "REJECTS_DUPLICATE_JSON_KEYS",
+    "BatchCounts",
+    "BatchJob",
+    "BatchRequest",
+    "BatchResult",
+    "BatchResultsPage",
+    "BatchStatus",
     "CamlockError",
     "Choice",
     "Client",
