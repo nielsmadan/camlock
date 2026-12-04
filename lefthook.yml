@@ -4,6 +4,11 @@ pre-commit:
       run: just check-static
 
 pre-push:
+  piped: true
   commands:
     check:
-      run: just check
+      run: curtains run -- just check
+      priority: 1
+    check-package:
+      run: curtains run -- just check-package
+      priority: 2

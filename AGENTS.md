@@ -9,6 +9,8 @@ contract and synthetic fixtures live in `spec/`; the Python package lives in `py
 - `just setup`: sync the Python environment and install the Git hooks.
 - `just check`: Ruff, mypy and pytest. `just check-static` is the part without tests and runs
   before every commit; `just check` runs before every push.
+  The pre-push hook runs `just check` and `just check-package` through `curtains run`, so pushing
+  needs `curtains` on `PATH` and lets `just release` skip checks the push already passed.
 - `just check-package`: build the wheel and sdist, install each in a fresh environment and run
   the typed probe and CLI example against them. `--dist DIR` checks prebuilt distributions
   instead; the release workflow uses it on the files it uploads.
