@@ -2786,7 +2786,8 @@ def test_batch_results_deeply_nested_output_is_an_isolated_item_error() -> None:
             }
         },
     }
-    depth = 2000
+    # Parses on every Python version, then overflows the validator's recursion limit.
+    depth = 500
     nested = '{"child":' * depth + "{}" + "}" * depth
     body = {
         "data": [
@@ -2810,7 +2811,7 @@ def test_batch_results_deeply_nested_output_is_an_isolated_item_error() -> None:
         client = Client(_TASKS, environ={_ENV_NAME: _KEY}, http_client=transport)
         page = client.batch_results(_ENV, _BATCH_ID, schema=schema)
     deep, shallow = page.results
-    assert deep.error is ErrorCode.INVALID_STRUCTURED_OUTPUT
+    assert deep.error is ErrorCode.INVALID_SCHEMA
     assert deep.completion is None
     assert shallow.error is None
     assert shallow.completion is not None
