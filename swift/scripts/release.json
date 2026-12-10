@@ -1,0 +1,25 @@
+{
+  "name": "Camlock for Swift",
+  "branch": "main",
+  "initial_version": "0.1.0",
+  "sign": true,
+  "changelog": "swift/CHANGELOG.md",
+  "tag_prefix": "v",
+  "history_paths": ["swift", "Package.swift", "spec"],
+  "preflight": [
+    ["just", "-f", "swift/Justfile", "check"],
+    ["just", "-f", "swift/Justfile", "check-package"]
+  ],
+  "tools": ["git", "just", "swift", "python3"],
+  "stages": [
+    {
+      "files": ["swift/CHANGELOG.md"],
+      "commands": [["just", "-f", "swift/Justfile", "format-check"]],
+      "checks": [["just", "-f", "swift/Justfile", "check-package"]],
+      "message": "chore: release Swift {version}"
+    }
+  ],
+  "repository": "nielsmadan/camlock",
+  "workflow": "release-swift.yml",
+  "success_message": "the Swift package tag and a Swift GitHub release"
+}

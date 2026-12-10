@@ -1,0 +1,1640 @@
+{
+  "cases": [
+    {
+      "name": "fixture_valid",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "labels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/label"
+            }
+          }
+        },
+        "required": [
+          "labels"
+        ],
+        "additionalProperties": false,
+        "$defs": {
+          "label": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "confidence": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "name",
+              "confidence"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "text": "{\"labels\":[{\"name\":\"draft\",\"confidence\":0.5}]}",
+      "expected": "valid"
+    },
+    {
+      "name": "fixture_missing_nested_field",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "labels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/label"
+            }
+          }
+        },
+        "required": [
+          "labels"
+        ],
+        "additionalProperties": false,
+        "$defs": {
+          "label": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "confidence": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "name",
+              "confidence"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "text": "{\"labels\":[{\"name\":\"draft\"}]}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "fixture_extra_nested_field",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "labels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/label"
+            }
+          }
+        },
+        "required": [
+          "labels"
+        ],
+        "additionalProperties": false,
+        "$defs": {
+          "label": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "confidence": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "name",
+              "confidence"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "text": "{\"labels\":[{\"name\":\"draft\",\"confidence\":0.5,\"extra\":true}]}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "fixture_incorrect_nested_type",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "labels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/label"
+            }
+          }
+        },
+        "required": [
+          "labels"
+        ],
+        "additionalProperties": false,
+        "$defs": {
+          "label": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "confidence": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "name",
+              "confidence"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "text": "{\"labels\":[{\"name\":\"draft\",\"confidence\":\"high\"}]}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "fixture_wrong_root_type",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "labels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/label"
+            }
+          }
+        },
+        "required": [
+          "labels"
+        ],
+        "additionalProperties": false,
+        "$defs": {
+          "label": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "confidence": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "name",
+              "confidence"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "text": "[]",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "fixture_malformed_json",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "labels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/label"
+            }
+          }
+        },
+        "required": [
+          "labels"
+        ],
+        "additionalProperties": false,
+        "$defs": {
+          "label": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "confidence": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "name",
+              "confidence"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "text": "{\"labels\":[",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "fixture_duplicate_structured_key",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "labels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/label"
+            }
+          }
+        },
+        "required": [
+          "labels"
+        ],
+        "additionalProperties": false,
+        "$defs": {
+          "label": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "confidence": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "name",
+              "confidence"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "text": "{\"labels\":[{\"name\":\"draft\",\"\\u006eame\":\"final\",\"confidence\":0.5}]}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "fixture_non_json_number",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "labels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/label"
+            }
+          }
+        },
+        "required": [
+          "labels"
+        ],
+        "additionalProperties": false,
+        "$defs": {
+          "label": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "confidence": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "name",
+              "confidence"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "text": "{\"labels\":[{\"name\":\"draft\",\"confidence\":NaN}]}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "decimal_multiple",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "number",
+            "multipleOf": 0.01
+          }
+        }
+      },
+      "text": "{\"value\":0.29}",
+      "expected": "valid"
+    },
+    {
+      "name": "fraction_beyond_rounding",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "number",
+            "multipleOf": 0.01
+          }
+        }
+      },
+      "text": "{\"value\":0.2900000000000000001}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "integer_beyond_rounding",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "integer"
+          }
+        }
+      },
+      "text": "{\"value\":1.0000000000000000001}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "integral_decimal",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "integer"
+          }
+        }
+      },
+      "text": "{\"value\":2.00}",
+      "expected": "valid"
+    },
+    {
+      "name": "bound_beyond_rounding",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "number",
+            "maximum": 0.3
+          }
+        }
+      },
+      "text": "{\"value\":0.3000000000000000001}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "exclusive_bound",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "exclusiveMinimum": 0,
+            "exclusiveMaximum": 1
+          }
+        }
+      },
+      "text": "{\"value\":1}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "exact_nested_const",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "const": [
+              0.29
+            ]
+          }
+        }
+      },
+      "text": "{\"value\":[0.2900000000000000001]}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "oversized_quotient",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "number",
+            "multipleOf": 0.01
+          }
+        }
+      },
+      "text": "{\"value\":10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000}",
+      "expected": "valid"
+    },
+    {
+      "name": "unsupported_exponent",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "number"
+          }
+        }
+      },
+      "text": "{\"value\":1e-9999999999}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "const_integer_equals_decimal",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "const": 1
+          }
+        }
+      },
+      "text": "{\"value\":1.0}",
+      "expected": "valid"
+    },
+    {
+      "name": "const_zero_equals_negative_zero",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "const": 0
+          }
+        }
+      },
+      "text": "{\"value\":-0.0}",
+      "expected": "valid"
+    },
+    {
+      "name": "const_true_is_not_one",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "const": true
+          }
+        }
+      },
+      "text": "{\"value\":1}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "enum_object_ignores_order",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "enum": [
+              {
+                "a": 1,
+                "b": [
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "text": "{\"value\":{\"b\":[true],\"a\":1.0}}",
+      "expected": "valid"
+    },
+    {
+      "name": "unique_items_number_equality",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "uniqueItems": true
+          }
+        }
+      },
+      "text": "{\"value\":[1,1.0]}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "unique_items_bool_and_number",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "uniqueItems": true
+          }
+        }
+      },
+      "text": "{\"value\":[1,true,0,false]}",
+      "expected": "valid"
+    },
+    {
+      "name": "unique_items_objects",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "uniqueItems": true
+          }
+        }
+      },
+      "text": "{\"value\":[{\"a\":1,\"b\":2},{\"b\":2,\"a\":1}]}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "min_length_counts_scalars",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "minLength": 2,
+            "maxLength": 2
+          }
+        }
+      },
+      "text": "{\"value\":\"e\\u0301\"}",
+      "expected": "valid"
+    },
+    {
+      "name": "max_length_astral",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "maxLength": 1
+          }
+        }
+      },
+      "text": "{\"value\":\"\\ud83d\\ude00\"}",
+      "expected": "valid"
+    },
+    {
+      "name": "integral_length_limit",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "maxLength": 2.0
+          }
+        }
+      },
+      "text": "{\"value\":\"abc\"}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "string_pattern",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "pattern": "^[a-z]+$"
+          }
+        }
+      },
+      "text": "{\"value\":\"Draft\"}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "pattern_properties_valid",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "word": {
+            "type": "string",
+            "pattern": "^[a-z]+$"
+          }
+        },
+        "patternProperties": {
+          "^label_": {
+            "type": "number",
+            "multipleOf": 0.01
+          }
+        },
+        "additionalProperties": false
+      },
+      "text": "{\"word\":\"draft\",\"label_primary\":0.29}",
+      "expected": "valid"
+    },
+    {
+      "name": "pattern_properties_number",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "word": {
+            "type": "string",
+            "pattern": "^[a-z]+$"
+          }
+        },
+        "patternProperties": {
+          "^label_": {
+            "type": "number",
+            "multipleOf": 0.01
+          }
+        },
+        "additionalProperties": false
+      },
+      "text": "{\"word\":\"draft\",\"label_primary\":0.291}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "pattern_properties_unmatched",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "word": {
+            "type": "string",
+            "pattern": "^[a-z]+$"
+          }
+        },
+        "patternProperties": {
+          "^label_": {
+            "type": "number",
+            "multipleOf": 0.01
+          }
+        },
+        "additionalProperties": false
+      },
+      "text": "{\"word\":\"draft\",\"unnamed\":0.29}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "property_names",
+      "schema": {
+        "type": "object",
+        "propertyNames": {
+          "maxLength": 3
+        }
+      },
+      "text": "{\"abcd\":1}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "dependent_required",
+      "schema": {
+        "type": "object",
+        "dependentRequired": {
+          "a": [
+            "b"
+          ]
+        }
+      },
+      "text": "{\"a\":1}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "dependent_schemas",
+      "schema": {
+        "type": "object",
+        "dependentSchemas": {
+          "a": {
+            "required": [
+              "b"
+            ]
+          }
+        }
+      },
+      "text": "{\"a\":1,\"b\":2}",
+      "expected": "valid"
+    },
+    {
+      "name": "min_max_properties",
+      "schema": {
+        "type": "object",
+        "minProperties": 1,
+        "maxProperties": 1
+      },
+      "text": "{}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "if_then",
+      "schema": {
+        "type": "object",
+        "if": {
+          "required": [
+            "kind"
+          ]
+        },
+        "then": {
+          "required": [
+            "value"
+          ]
+        },
+        "else": {
+          "maxProperties": 0
+        }
+      },
+      "text": "{\"kind\":\"a\"}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "if_else",
+      "schema": {
+        "type": "object",
+        "if": {
+          "required": [
+            "kind"
+          ]
+        },
+        "then": {
+          "required": [
+            "value"
+          ]
+        },
+        "else": {
+          "maxProperties": 0
+        }
+      },
+      "text": "{\"other\":1}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "one_of_both",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "oneOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "integer"
+              }
+            ]
+          }
+        }
+      },
+      "text": "{\"value\":1}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "one_of_single",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "oneOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "integer"
+              }
+            ]
+          }
+        }
+      },
+      "text": "{\"value\":1.5}",
+      "expected": "valid"
+    },
+    {
+      "name": "not",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "not": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "text": "{\"value\":\"x\"}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "contains_too_few",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "contains": {
+              "type": "integer"
+            },
+            "minContains": 2,
+            "maxContains": 3
+          }
+        }
+      },
+      "text": "{\"value\":[1,\"a\"]}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "contains_enough",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "contains": {
+              "type": "integer"
+            },
+            "minContains": 2,
+            "maxContains": 3
+          }
+        }
+      },
+      "text": "{\"value\":[1,\"a\",2]}",
+      "expected": "valid"
+    },
+    {
+      "name": "contains_too_many",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "contains": {
+              "type": "integer"
+            },
+            "minContains": 2,
+            "maxContains": 3
+          }
+        }
+      },
+      "text": "{\"value\":[1,2,3,4]}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "contains_empty",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "contains": {
+              "type": "integer"
+            }
+          }
+        }
+      },
+      "text": "{\"value\":[]}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "prefix_items_closed",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "prefixItems": [
+              {
+                "type": "string"
+              }
+            ],
+            "items": false
+          }
+        }
+      },
+      "text": "{\"value\":[\"a\",1]}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "format_is_annotation",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "format": "email"
+          }
+        }
+      },
+      "text": "{\"value\":\"not an email\"}",
+      "expected": "valid"
+    },
+    {
+      "name": "unevaluated_properties_any_of_all_branches",
+      "schema": {
+        "type": "object",
+        "anyOf": [
+          {
+            "properties": {
+              "a": true
+            }
+          },
+          {
+            "properties": {
+              "b": true
+            }
+          }
+        ],
+        "unevaluatedProperties": false
+      },
+      "text": "{\"a\":1,\"b\":2}",
+      "expected": "valid"
+    },
+    {
+      "name": "unevaluated_properties_extra",
+      "schema": {
+        "type": "object",
+        "anyOf": [
+          {
+            "properties": {
+              "a": true
+            }
+          },
+          {
+            "properties": {
+              "b": true
+            }
+          }
+        ],
+        "unevaluatedProperties": false
+      },
+      "text": "{\"a\":1,\"c\":2}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "unevaluated_items_any_of_all_branches",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "anyOf": [
+              {
+                "prefixItems": [
+                  true
+                ]
+              },
+              {
+                "prefixItems": [
+                  true,
+                  true
+                ]
+              }
+            ],
+            "unevaluatedItems": false
+          }
+        }
+      },
+      "text": "{\"value\":[1,2]}",
+      "expected": "valid"
+    },
+    {
+      "name": "unevaluated_items_extra",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "anyOf": [
+              {
+                "prefixItems": [
+                  true
+                ]
+              },
+              {
+                "prefixItems": [
+                  true,
+                  true
+                ]
+              }
+            ],
+            "unevaluatedItems": false
+          }
+        }
+      },
+      "text": "{\"value\":[1,2,3]}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "unevaluated_through_ref_and_if",
+      "schema": {
+        "type": "object",
+        "allOf": [
+          {
+            "$ref": "#/$defs/base"
+          }
+        ],
+        "unevaluatedProperties": false,
+        "$defs": {
+          "base": {
+            "properties": {
+              "a": true
+            },
+            "if": {
+              "required": [
+                "a"
+              ]
+            },
+            "then": {
+              "properties": {
+                "b": true
+              }
+            }
+          }
+        }
+      },
+      "text": "{\"a\":1,\"b\":2}",
+      "expected": "valid"
+    },
+    {
+      "name": "unevaluated_failed_if",
+      "schema": {
+        "type": "object",
+        "allOf": [
+          {
+            "$ref": "#/$defs/base"
+          }
+        ],
+        "unevaluatedProperties": false,
+        "$defs": {
+          "base": {
+            "properties": {
+              "a": true
+            },
+            "if": {
+              "required": [
+                "a"
+              ]
+            },
+            "then": {
+              "properties": {
+                "b": true
+              }
+            }
+          }
+        }
+      },
+      "text": "{\"b\":2}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "unevaluated_contains",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "contains": {
+              "type": "string"
+            },
+            "unevaluatedItems": {
+              "type": "integer"
+            }
+          }
+        }
+      },
+      "text": "{\"value\":[\"a\",1,\"b\"]}",
+      "expected": "valid"
+    },
+    {
+      "name": "bundled_metaschema",
+      "schema": {
+        "type": "object",
+        "$ref": "https://json-schema.org/draft/2020-12/schema"
+      },
+      "text": "{}",
+      "expected": "valid"
+    },
+    {
+      "name": "bundled_metaschema_rejects",
+      "schema": {
+        "type": "object",
+        "$ref": "https://json-schema.org/draft/2020-12/schema"
+      },
+      "text": "{\"type\":5}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "pointer_target_dialect",
+      "schema": {
+        "type": "object",
+        "$ref": "#/default",
+        "default": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "items": {
+              "prefixItems": [
+                {
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "text": "{\"items\":[\"value\"]}",
+      "expected": "valid"
+    },
+    {
+      "name": "embedded_resource_valid",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema#",
+        "$id": "https://schemas.example/root",
+        "type": "object",
+        "$ref": "record",
+        "$defs": {
+          "record": {
+            "$id": "record",
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "items": {
+                "prefixItems": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "text": "{\"items\":[\"value\",1.0]}",
+      "expected": "valid"
+    },
+    {
+      "name": "embedded_resource_type",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema#",
+        "$id": "https://schemas.example/root",
+        "type": "object",
+        "$ref": "record",
+        "$defs": {
+          "record": {
+            "$id": "record",
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "items": {
+                "prefixItems": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "text": "{\"items\":[1,1.0]}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "embedded_resource_integer",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema#",
+        "$id": "https://schemas.example/root",
+        "type": "object",
+        "$ref": "record",
+        "$defs": {
+          "record": {
+            "$id": "record",
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "items": {
+                "prefixItems": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "text": "{\"items\":[\"value\",1.1]}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "dynamic_anchor_tree",
+      "schema": {
+        "$id": "https://schemas.example/root",
+        "type": "object",
+        "properties": {
+          "node": {
+            "$ref": "node"
+          }
+        },
+        "$defs": {
+          "node": {
+            "$id": "node",
+            "$dynamicAnchor": "branch",
+            "type": "object",
+            "properties": {
+              "child": {
+                "$dynamicRef": "#branch"
+              }
+            }
+          }
+        },
+        "examples": [
+          {
+            "$ref": "#this-is-example-data"
+          }
+        ]
+      },
+      "text": "{\"node\":{\"child\":{}}}",
+      "expected": "valid"
+    },
+    {
+      "name": "dynamic_anchor_tree_type",
+      "schema": {
+        "$id": "https://schemas.example/root",
+        "type": "object",
+        "properties": {
+          "node": {
+            "$ref": "node"
+          }
+        },
+        "$defs": {
+          "node": {
+            "$id": "node",
+            "$dynamicAnchor": "branch",
+            "type": "object",
+            "properties": {
+              "child": {
+                "$dynamicRef": "#branch"
+              }
+            }
+          }
+        },
+        "examples": [
+          {
+            "$ref": "#this-is-example-data"
+          }
+        ]
+      },
+      "text": "{\"node\":{\"child\":{\"child\":1}}}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "dynamic_scope_extension_valid",
+      "schema": {
+        "$id": "https://schemas.example/strict-tree",
+        "$dynamicAnchor": "node",
+        "type": "object",
+        "$ref": "tree",
+        "unevaluatedProperties": false,
+        "$defs": {
+          "tree": {
+            "$id": "tree",
+            "$dynamicAnchor": "node",
+            "type": "object",
+            "properties": {
+              "data": true,
+              "children": {
+                "type": "array",
+                "items": {
+                  "$dynamicRef": "#node"
+                }
+              }
+            }
+          }
+        }
+      },
+      "text": "{\"children\":[{\"data\":1}]}",
+      "expected": "valid"
+    },
+    {
+      "name": "dynamic_scope_extension_strict",
+      "schema": {
+        "$id": "https://schemas.example/strict-tree",
+        "$dynamicAnchor": "node",
+        "type": "object",
+        "$ref": "tree",
+        "unevaluatedProperties": false,
+        "$defs": {
+          "tree": {
+            "$id": "tree",
+            "$dynamicAnchor": "node",
+            "type": "object",
+            "properties": {
+              "data": true,
+              "children": {
+                "type": "array",
+                "items": {
+                  "$dynamicRef": "#node"
+                }
+              }
+            }
+          }
+        }
+      },
+      "text": "{\"children\":[{\"daat\":1}]}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "anchor_reference",
+      "schema": {
+        "type": "object",
+        "$ref": "#item",
+        "$defs": {
+          "x": {
+            "$anchor": "item",
+            "required": [
+              "a"
+            ]
+          }
+        }
+      },
+      "text": "{}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "escaped_pointer",
+      "schema": {
+        "type": "object",
+        "$ref": "#/$defs/a~1b~0c%25",
+        "$defs": {
+          "a/b~c%": {
+            "required": [
+              "a"
+            ]
+          }
+        }
+      },
+      "text": "{}",
+      "expected": "invalid_structured_output"
+    },
+    {
+      "name": "deep_recursion",
+      "schema": {
+        "type": "object",
+        "$ref": "#/$defs/node",
+        "$defs": {
+          "node": {
+            "type": "object",
+            "properties": {
+              "child": {
+                "$ref": "#/$defs/node"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "text": "{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}",
+      "expected": "invalid_schema"
+    },
+    {
+      "name": "shallow_recursion",
+      "schema": {
+        "type": "object",
+        "$ref": "#/$defs/node",
+        "$defs": {
+          "node": {
+            "type": "object",
+            "properties": {
+              "child": {
+                "$ref": "#/$defs/node"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "text": "{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{\"child\":{}}}}}}}}}}}}}}}}}}}}}",
+      "expected": "valid"
+    },
+    {
+      "name": "remote_ref",
+      "schema": {
+        "type": "object",
+        "$ref": "https://schemas.example/remote.json"
+      },
+      "text": "{}",
+      "expected": "invalid_schema"
+    },
+    {
+      "name": "missing_defs",
+      "schema": {
+        "type": "object",
+        "$ref": "#/$defs/missing"
+      },
+      "text": "{}",
+      "expected": "invalid_schema"
+    },
+    {
+      "name": "unused_missing_ref",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "unused": {
+            "$ref": "#/$defs/missing"
+          }
+        }
+      },
+      "text": "{}",
+      "expected": "invalid_schema"
+    },
+    {
+      "name": "missing_dynamic_anchor",
+      "schema": {
+        "type": "object",
+        "$dynamicRef": "#missing-anchor"
+      },
+      "text": "{}",
+      "expected": "invalid_schema"
+    },
+    {
+      "name": "non_schema_target",
+      "schema": {
+        "type": "object",
+        "default": 12,
+        "$ref": "#/default"
+      },
+      "text": "{}",
+      "expected": "invalid_schema"
+    },
+    {
+      "name": "invalid_target",
+      "schema": {
+        "type": "object",
+        "default": {
+          "type": "unknown"
+        },
+        "$ref": "#/default"
+      },
+      "text": "{}",
+      "expected": "invalid_schema"
+    },
+    {
+      "name": "draft07_target",
+      "schema": {
+        "type": "object",
+        "$ref": "#/default",
+        "default": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "dependencies": {
+            "trigger": {
+              "$ref": "#missing"
+            }
+          }
+        }
+      },
+      "text": "{}",
+      "expected": "invalid_schema"
+    },
+    {
+      "name": "array_root",
+      "schema": {
+        "type": "array"
+      },
+      "text": "{}",
+      "expected": "invalid_schema"
+    },
+    {
+      "name": "root_type_list",
+      "schema": {
+        "type": [
+          "object"
+        ]
+      },
+      "text": "{}",
+      "expected": "invalid_schema"
+    },
+    {
+      "name": "required_string",
+      "schema": {
+        "type": "object",
+        "required": "name"
+      },
+      "text": "{}",
+      "expected": "invalid_schema"
+    },
+    {
+      "name": "draft07_dialect",
+      "schema": {
+        "type": "object",
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "text": "{}",
+      "expected": "invalid_schema"
+    },
+    {
+      "name": "draft07_reference",
+      "schema": {
+        "type": "object",
+        "$ref": "http://json-schema.org/draft-07/schema#/definitions/schemaArray"
+      },
+      "text": "{}",
+      "expected": "invalid_schema"
+    },
+    {
+      "name": "unknown_dialect",
+      "schema": {
+        "type": "object",
+        "$schema": "https://schemas.example/unknown"
+      },
+      "text": "{}",
+      "expected": "invalid_schema"
+    },
+    {
+      "name": "legacy_embedded",
+      "schema": {
+        "type": "object",
+        "$defs": {
+          "legacy": {
+            "$id": "legacy",
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "items": {
+                "items": [
+                  {
+                    "type": "string"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "text": "{}",
+      "expected": "invalid_schema"
+    },
+    {
+      "name": "legacy_definitions",
+      "schema": {
+        "type": "object",
+        "definitions": {
+          "legacy": {
+            "$schema": "http://json-schema.org/draft-07/schema#"
+          }
+        }
+      },
+      "text": "{}",
+      "expected": "invalid_schema"
+    },
+    {
+      "name": "draft04_target",
+      "schema": {
+        "type": "object",
+        "$ref": "#/default",
+        "default": {
+          "$schema": "http://json-schema.org/draft-04/schema#",
+          "properties": {
+            "value": {
+              "type": "integer"
+            }
+          }
+        }
+      },
+      "text": "{}",
+      "expected": "invalid_schema"
+    },
+    {
+      "name": "invalid_regex",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "pattern": "("
+          }
+        }
+      },
+      "text": "{}",
+      "expected": "invalid_schema"
+    },
+    {
+      "name": "invalid_pattern_property",
+      "schema": {
+        "type": "object",
+        "patternProperties": {
+          "[": true
+        }
+      },
+      "text": "{}",
+      "expected": "invalid_schema"
+    },
+    {
+      "name": "negative_length",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "minLength": -1
+          }
+        }
+      },
+      "text": "{}",
+      "expected": "invalid_schema"
+    },
+    {
+      "name": "zero_multiple",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "multipleOf": 0
+          }
+        }
+      },
+      "text": "{}",
+      "expected": "invalid_schema"
+    },
+    {
+      "name": "bad_anchor",
+      "schema": {
+        "type": "object",
+        "$defs": {
+          "a": {
+            "$anchor": "1bad"
+          }
+        }
+      },
+      "text": "{}",
+      "expected": "invalid_schema"
+    },
+    {
+      "name": "id_fragment",
+      "schema": {
+        "type": "object",
+        "$id": "https://schemas.example/root#frag"
+      },
+      "text": "{}",
+      "expected": "invalid_schema"
+    }
+  ]
+}

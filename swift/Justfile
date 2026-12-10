@@ -1,0 +1,39 @@
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+root := justfile_directory() + "/.."
+scratch := root + "/.cache/swift"
+cache := root + "/.cache/swiftpm/cache"
+configuration := root + "/.cache/swiftpm/configuration"
+security := root + "/.cache/swiftpm/security"
+sandbox := if env_var_or_default("CAMLOCK_SWIFT_DISABLE_SANDBOX", "0") == "1" { "--disable-sandbox" } else { "" }
+
+default:
+    @just --list
+
+format:
+    @cd "{{root}}" && swiftformat --config swift/.swiftformat swift/Sources swift/Tests
+
+format-check:
+    @cd "{{root}}" && swiftformat --lint --config swift/.swiftformat swift/Sources swift/Tests
+
+lint:
+    @cd "{{root}}" && swiftlint lint --strict --config swift/.swiftlint.yml swift/Sources swift/Tests
+
+build:
+    @cd "{{root}}" && swift build {{sandbox}} --scratch-path "{{scratch}}" \
+        --cache-path "{{cache}}" --config-path "{{configuration}}" --security-path "{{security}}" \
+        -Xswiftc -warnings-as-errors
+
+test:
+    @cd "{{root}}" && swift test {{sandbox}} --scratch-path "{{scratch}}" \
+        --cache-path "{{cache}}" --config-path "{{configuration}}" --security-path "{{security}}" \
+        -Xswiftc -warnings-as-errors
+
+check:
+    @just format-check
+    @just lint
+    @just build
+    @just test
+
+check-package:
+    @cd "{{root}}" && python/.venv/bin/python -B swift/scripts/package_check.py

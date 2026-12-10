@@ -126,12 +126,23 @@ locally against the same schema. Duplicate object keys at any depth raise
 referenced resources. An explicit dialect declaration is optional.
 References resolve within the submitted schema or the bundled Draft 2020-12
 resources.
-Numeric constraints use the exact decimal values in the JSON. `Completion.parsed`
+Numeric constraints use the exact decimal values in the JSON. Swift prices use
+`Foundation.Decimal` and round half-up beyond 38 significant digits. `Completion.parsed`
 uses native Python JSON types, including `float` for decimals, and
 `Completion.text` retains the original text. Schemas with regular expressions
 have a separate three-second local validation deadline. The default OpenAI
 family requires closed objects and all properties marked as required at every
 object level. The host owns those constraints.
+
+`pattern` and `patternProperties` use each implementation's regex dialect, so
+one schema and output can validate differently. Python uses `re`: `\d`, `\w`,
+`\s` and `\b` are Unicode-aware, `$` also matches before a final newline,
+`.` matches everything but `\n`, inline flags such as `(?i)` are accepted and
+`\p{...}` is an `invalid_schema`. Swift uses ECMA-262: `\d`, `\w` and `\b`
+are ASCII-only, `\s` omits U+001C to U+001F, `$` matches only at the end, `.`
+excludes every line terminator, `\p{...}` is accepted and inline flags or
+`(?P<...>)` groups are an `invalid_schema`. Schemas shared between implementations
+should use explicit classes such as `[0-9]`, no flags and no property escapes.
 
 A future ringleader adapter can make its existing enrichment, harvest, and
 label schemas strict-compatible by closing each object, including the objects
@@ -248,9 +259,10 @@ nested output against a recursive schema) is isolated onto the single item,
 as are all other per-item outcomes. Schema validation runs when the results
 are read, not when the batch is submitted, so reading without the schema used
 at submit time returns text without parsed output. The `timeout` bounds the
-page's regex validation budget in addition to the HTTP request, and
-regex-validated pages reuse one warmed validation worker instead of spawning
-one per item.
+page's regex validation budget in addition to the HTTP request. In the Python
+package, regex-validated pages reuse one warmed validation subprocess instead of
+spawning one per item; the Swift package validates each item on a short-lived
+in-process thread.
 
 ## Decisions
 
@@ -454,7 +466,13 @@ its value matches.
 Failures expose a stable error code and, when available, the HTTP status.
 Duplicate object keys at any depth in a successful provider response cause
 `invalid_response`. If an HTTP error body has duplicate keys, Camlock derives
-the error code from the HTTP status.
+the error code from the HTTP status. Swift strings cannot hold an unpaired
+UTF-16 surrogate, so the Swift package reads each unpaired `\uD800`–`\uDFFF`
+escape in any JSON it parses as U+FFFD, and keys that differ only in such
+escapes are duplicates there.
+If the body times out or the connection drops after the status arrives, an HTTP
+error status maps as usual and a 2xx status keeps the failure's code, such as
+`timeout` or `network_error`, with that status.
 An HTTP error response with a `Retry-After` header holding a non-negative number
 of seconds also exposes that delay. Camlock ignores the HTTP-date form.
 Errors omit credentials, request text, and raw provider responses.
