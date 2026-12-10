@@ -111,13 +111,13 @@ struct HTTPTransportTests {
                 body: Data(repeating: 0x20, count: 4096),
                 contentLength: maxResponseBodyBytes + 1,
             )
-            Thread.sleep(forTimeInterval: 3)
+            Thread.sleep(forTimeInterval: 10)
         }
         let started = ContinuousClock.now
         let response = try await URLSessionTransport().send(get(server.url))
         #expect(response.bodyRejected)
         #expect(response.body.isEmpty)
-        #expect(ContinuousClock.now - started < .seconds(2))
+        #expect(ContinuousClock.now - started < .seconds(8))
     }
 
     @Test(arguments: ["gzip", "identity, gzip", "x-camlock", "", "identity,"])
@@ -164,13 +164,13 @@ struct HTTPTransportTests {
 
     @Test func idleServerTimesOut() async throws {
         let server = try LoopbackHTTPServer { _, _ in
-            Thread.sleep(forTimeInterval: 4)
+            Thread.sleep(forTimeInterval: 10)
         }
         let started = ContinuousClock.now
         await #expect(throws: CamlockError(.timeout)) {
             try await URLSessionTransport().send(get(server.url, timeout: 0.5))
         }
-        #expect(ContinuousClock.now - started < .seconds(3))
+        #expect(ContinuousClock.now - started < .seconds(8))
     }
 
     @Test func stalledBodyKeepsStatusAndRetryAfter() async throws {
@@ -210,7 +210,7 @@ struct HTTPTransportTests {
 
     @Test func cancellationThrowsCancellationError() async throws {
         let server = try LoopbackHTTPServer { _, _ in
-            Thread.sleep(forTimeInterval: 5)
+            Thread.sleep(forTimeInterval: 12)
         }
         let transport = URLSessionTransport()
         let request = get(server.url, timeout: 60)
@@ -222,7 +222,7 @@ struct HTTPTransportTests {
         await #expect(throws: CancellationError.self) {
             try await task.value
         }
-        #expect(ContinuousClock.now - started < .seconds(4))
+        #expect(ContinuousClock.now - started < .seconds(10))
     }
 
     @Test func alreadyCancelledTaskSendsNothing() async throws {

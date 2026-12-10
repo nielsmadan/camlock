@@ -733,14 +733,15 @@ struct OpenRouterBatchFixtureTests {
     }
 
     @Test func clippedPageBudgetFailsTheWholePage() async throws {
-        let clock = SuspendingClock()
         for texts in [[adversarialText], [adversarialText, adversarialText]] {
-            let client = try envClient(MockTransport(response: jsonResponse(textPage(texts))))
-            let start = clock.now
+            let clock = VirtualClock()
+            let client = try envClient(
+                MockTransport(response: jsonResponse(textPage(texts))), limits: ValidationLimits(clock: clock.now),
+            )
             await expectFailure(CamlockError(.timeout, statusCode: 200), "clipped \(texts.count)") {
                 try await client.batchResults(envSettings, batchID: batchID, schema: regexSchema, timeout: 0.2)
             }
-            #expect(clock.now - start < .seconds(2))
+            #expect((.milliseconds(200) ... .milliseconds(300)).contains(clock.elapsed), "clipped \(texts.count)")
         }
     }
 

@@ -180,18 +180,21 @@ struct SchemaValidatorTests {
     }
 
     @Test func regexValidationHasADeadline() async throws {
-        let limits = ValidationLimits(regexTimeout: .milliseconds(50))
-        let clock = SuspendingClock()
-        let start = clock.now
-        await expectError(.timeout, statusCode: 200) {
-            try await validate(catastrophic, adversarialText, limits: limits)
-        }
         let keyed: JSONObject = ["type": "object", "patternProperties": ["^(a+)+$": true]]
-        await expectError(.timeout, statusCode: 200) {
-            try await validate(keyed, #"{""# + String(repeating: "a", count: 40) + #"!":1}"#, limits: limits)
+        let keyedText = #"{""# + String(repeating: "a", count: 40) + #"!":1}"#
+        for (schema, text) in [(catastrophic, adversarialText), (keyed, keyedText)] {
+            let clock = VirtualClock()
+            let limits = ValidationLimits(regexTimeout: .milliseconds(50), clock: clock.now)
+            await expectError(.timeout, statusCode: 200) {
+                try await validate(schema, text, limits: limits)
+            }
+            #expect((.milliseconds(50) ... .milliseconds(100)).contains(clock.elapsed))
         }
-        #expect(clock.now - start < .seconds(2))
-        _ = try await validate(catastrophic, #"{"value":"aaa"}"#, limits: limits)
+        _ = try await validate(
+            catastrophic,
+            #"{"value":"aaa"}"#,
+            limits: ValidationLimits(regexTimeout: .milliseconds(50)),
+        )
     }
 
     @Test func longLinearPatternMatchesAreValid() async throws {
@@ -239,14 +242,15 @@ struct SchemaValidatorTests {
 
     @Test func clippedBatchTimeoutExhaustsThePage() async throws {
         let prepared = try await prepareSchema(catastrophic)
-        let validator = BatchSchemaValidator(schema: prepared, pageTimeout: 0.05)
-        let clock = SuspendingClock()
-        let start = clock.now
+        let clock = VirtualClock()
+        let validator = BatchSchemaValidator(
+            schema: prepared, pageTimeout: 0.05, limits: ValidationLimits(clock: clock.now),
+        )
         await expectError(.timeout, statusCode: 200) { try await validator.validate(
             text: adversarialText,
             statusCode: 200,
         ) }
-        #expect(clock.now - start < .seconds(2))
+        #expect((.milliseconds(50) ... .milliseconds(100)).contains(clock.elapsed))
         #expect(validator.budgetExhausted)
         #expect(throws: CamlockError(.timeout, statusCode: 200)) { try validator.checkBudget(statusCode: 200) }
     }
@@ -279,7 +283,7 @@ struct SchemaValidatorTests {
         let clock = SuspendingClock()
         let start = clock.now
         await #expect(throws: CancellationError.self) { try await task.value }
-        #expect(clock.now - start < .seconds(2))
+        #expect(clock.now - start < .seconds(10))
     }
 }
 

@@ -200,3 +200,19 @@ func replacing(_ object: JSONObject, _ key: String, with value: JSONValue) -> JS
     entries.append(JSONObject.Entry(key: key, value: value))
     return JSONObject(collecting: entries)
 }
+
+final class VirtualClock: Sendable {
+    private let base = SuspendingClock().now
+    private let reads = OSAllocatedUnfairLock(initialState: 0)
+
+    var elapsed: Duration {
+        .milliseconds(reads.withLock { $0 })
+    }
+
+    func now() -> SuspendingClock.Instant {
+        base + .milliseconds(reads.withLock { value in
+            value += 1
+            return value
+        })
+    }
+}

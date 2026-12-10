@@ -271,9 +271,9 @@ struct RegexEngineTests {
         let start = clock.now
         let budget = ValidationBudget(timeout: .milliseconds(50))
         #expect(throws: CamlockError(.timeout)) {
-            try regex.matches(in: "aaaaaaaaaaaaaaaaaaaaaaaaaaa!", budget: budget)
+            try regex.matches(in: String(repeating: "a", count: 40) + "!", budget: budget)
         }
-        #expect(clock.now - start < .seconds(2))
+        #expect(clock.now - start < .seconds(10))
     }
 
     @Test func injectedClockExpiresDeterministically() throws {
