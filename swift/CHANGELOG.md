@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1 - 2026-12-10
+
+No user-facing changes.
+
 ## 0.1.0 - 2026-12-10
 
 ### Features
