@@ -1,0 +1,141 @@
+name: Release Swift
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing annotated Swift release tag to publish
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  verify:
+    runs-on: macos-26
+    timeout-minutes: 60
+    outputs:
+      release-commit: ${{ steps.identity.outputs.release-commit }}
+      prerelease: ${{ steps.identity.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ github.sha }}
+
+      - uses: nielsmadan/curtaincall@v2.4.0
+
+      - name: Validate annotated tag and ancestry
+        id: identity
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+              echo "Release retries must run from main" >&2
+              exit 1
+            fi
+            RELEASE_COMMIT=$(curtains ci validate-tag --config swift/scripts/release.json "$RELEASE_TAG")
+          else
+            RELEASE_COMMIT=$(curtains ci validate-tag --config swift/scripts/release.json \
+              "$RELEASE_TAG" "$GITHUB_SHA")
+          fi
+          echo "release-commit=$RELEASE_COMMIT" >> "$GITHUB_OUTPUT"
+          case "${RELEASE_TAG#v}" in
+            0.*) echo "prerelease=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "prerelease=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      - name: Check out exact release source
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ steps.identity.outputs.release-commit }}
+          path: release-source
+
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.11"
+
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: "0.13.9"
+          enable-cache: false
+
+      - uses: extractions/setup-just@v4.0.0
+
+      - uses: ./release-source/.github/actions/setup-swift-tools
+
+      - name: Sync the Python reference environment
+        working-directory: release-source/python
+        run: uv sync --locked
+
+      - name: Run the Swift checks
+        working-directory: release-source
+        run: just -f swift/Justfile check
+
+      - name: Verify the extracted package
+        working-directory: release-source
+        run: just -f swift/Justfile check-package
+
+      - name: Assemble verified release notes
+        working-directory: release-source
+        run: |
+          mkdir -p .cache/release/bundle
+          curtains ci notes --directory "$GITHUB_WORKSPACE" \
+            --config swift/scripts/release.json "$RELEASE_TAG" \
+            > .cache/release/bundle/release-notes.md
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: swift-release-bundle
+          path: release-source/.cache/release/bundle
+          if-no-files-found: error
+          include-hidden-files: true
+
+  publish-github:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ github.sha }}
+
+      - uses: nielsmadan/curtaincall@v2.4.0
+
+      - name: Revalidate the release commit
+        env:
+          RELEASE_COMMIT: ${{ needs.verify.outputs.release-commit }}
+        run: |
+          test "$(curtains ci validate-tag --config swift/scripts/release.json \
+            "$RELEASE_TAG" "$RELEASE_COMMIT")" = "$RELEASE_COMMIT"
+
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: swift-release-bundle
+          path: release-bundle
+
+      - name: Publish the Swift GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+          RELEASE_COMMIT: ${{ needs.verify.outputs.release-commit }}
+        run: |
+          args=(--not-latest)
+          if [ "$PRERELEASE" = "true" ]; then
+            args+=(--prerelease)
+          fi
+          curtains ci publish --config swift/scripts/release.json "${args[@]}" \
+            "$RELEASE_TAG" "$RELEASE_COMMIT" \
+            --notes release-bundle/release-notes.md

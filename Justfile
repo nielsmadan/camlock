@@ -34,6 +34,59 @@ check-dist:
     uv build --wheel --out-dir dist dist/camlock-*.tar.gz
     uv run --locked python scripts/package_check.py --dist "$PWD/dist"
 
+[macos]
+check-swift:
+    just -f swift/Justfile check
+
+[macos]
+check-package-swift:
+    just -f swift/Justfile check-package
+
 [positional-arguments]
-release *args:
-    @LEFTHOOK=0 curtains --config python/scripts/release.json "$@"
+release component *args:
+    @case "$1" in python|swift) ;; *) echo "usage: just release <python|swift> [curtains arguments]" >&2; exit 2 ;; esac
+    @component="$1"; shift; LEFTHOOK=0 curtains --config "$component/scripts/release.json" "$@"
+
+[positional-arguments]
+release-all *args:
+    #!/usr/bin/env bash
+    case "$*" in "" | --dry-run) ;; *) echo "usage: just release-all [--dry-run]" >&2; exit 2 ;; esac
+    release() { "{{just_executable()}}" --justfile "{{justfile()}}" release "$@"; }
+    names() { if [ "$#" -gt 0 ]; then echo "$*"; else echo none; fi; }
+    ready=()
+    for component in python swift; do
+        status=0
+        preview=$(release "$component" --dry-run 2>&1) || status=$?
+        if [ "$status" -eq 3 ]; then
+            echo "$component: nothing to release"
+        elif [ "$status" -ne 0 ]; then
+            printf '%s\n' "$preview" >&2
+            echo "$component: preview failed; nothing was released" >&2
+            exit "$status"
+        elif printf '%s\n' "$preview" | grep -q "no automatic bump"; then
+            echo "$component: maintenance changes only; release it with: just release $component VERSION"
+        else
+            printf '%s\n' "$preview" | sed '/^Dry run:/d'
+            ready+=("$component")
+        fi
+    done
+    echo
+    if [ "${#ready[@]}" -eq 0 ]; then
+        echo "Nothing to release."
+        exit 0
+    fi
+    if [ "${1:-}" = --dry-run ]; then
+        echo "Dry run: would release ${ready[*]}."
+        exit 0
+    fi
+    read -r -p "Release ${ready[*]}? [y/N] " answer < /dev/tty || answer=
+    case "$answer" in y | Y | yes) ;; *) echo "Cancelled; nothing was released."; exit 130 ;; esac
+    for index in "${!ready[@]}"; do
+        component=${ready[$index]}
+        echo "== Releasing $component"
+        if ! release "$component" --yes; then
+            echo "Released: $(names "${ready[@]:0:index}"). Failed: $component. Not started: $(names "${ready[@]:index+1}")." >&2
+            exit 1
+        fi
+    done
+    echo "Released ${ready[*]}."

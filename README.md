@@ -1,6 +1,6 @@
 # Camlock
 
-Camlock gives Python applications named model tasks and explicit OpenRouter
+Camlock gives Python and Swift applications named model tasks and explicit OpenRouter
 connections. The host application owns settings, tasks, prompts, and schemas.
 Camlock verifies the selected key, reports its budget, looks up models in the
 provider's public catalog, sends completion, decision, choice, embedding, and
@@ -10,6 +10,7 @@ prompts, decision and choice inputs, embedding texts, and rerank queries and
 documents go to OpenRouter and the serving provider.
 
 - [Python package](python/README.md)
+- [Swift package](swift/README.md)
 - [Command-line example](python/examples/README.md)
 - [Shared contract and test fixtures](spec/README.md)
 
@@ -30,10 +31,12 @@ credential backend. The build and install may download Python dependencies.
 
 ## Releasing
 
-`just release` publishes the Python package with
+`just release python` publishes the Python package with
 [Curtaincall](https://github.com/nielsmadan/curtaincall) (`brew install
 nielsmadan/tap/curtaincall`). It takes `patch`, `minor`, `major` or an exact version, and
 `--dry-run` previews without running anything. Tags are `python-vX.Y.Z`.
+`just release swift` does the same for Swift with `vX.Y.Z` tags, and `just release-all`
+confirms once, then releases every component with changes (`--dry-run` only previews).
 
 Before the first release, add a pending PyPI trusted publisher for project `camlock`,
 owner `nielsmadan`, repository `camlock` and workflow `release-python.yml`, with no
@@ -47,5 +50,13 @@ on `main` and rerun it for the existing tag; never move a published tag:
 ```sh
 gh workflow run release-python.yml --ref main -f tag=python-v0.1.0
 ```
+
+## Swift
+
+The Swift package (macOS 13+, Swift 6.2+) lives in `swift/` with its manifest at the
+root `Package.swift`. On macOS, `just check-swift` runs formatting, lint, a
+warnings-as-errors build and tests, and `just check-package-swift` runs package QA
+(needs `just setup`). Set `CAMLOCK_SWIFT_DISABLE_SANDBOX=1` under nono. Swift releases
+use `just release swift` and `vX.Y.Z` tags; see [swift/README.md](swift/README.md).
 
 Camlock uses the [MIT License](LICENSE).

@@ -160,6 +160,11 @@ Invariants the existing tests enforce, so the new tests must enforce them too:
   - two providers' keys coexist in `KeyringStore`.
 - `python/scripts/package_probe.py`: one configure, test and complete round trip for the new
   provider through the installed example.
+- Swift: `swift/Tests/CamlockTests` reads `spec/fixtures` directly, so the new
+  `contracts.json` settings fail Swift CI until `swift/Sources/Camlock` has the provider too.
+  Port the adapter there, add a Swift driver for the new fixture file and list it in
+  `FixtureCoverageTests` (read `swift/AGENTS.md`), or agree a plan with the user before
+  leaving Swift behind.
 
 ### Step 7: Docs, verify and commit
 
@@ -167,8 +172,9 @@ Invariants the existing tests enforce, so the new tests must enforce them too:
    env var, key page and where prompts are sent.
 2. Run `grep -rn -i openrouter python/src python/examples README.md python/README.md`. Every
    remaining hit must be genuinely OpenRouter-specific.
-3. Run `timeout 300 just check` and `timeout 600 just check-package`. Read both exit codes
-   directly and confirm the new test file ran (the count went up and the file name appears).
+3. Run `timeout 300 just check` and `timeout 600 just check-package`, and on macOS
+   `just check-swift` and `just check-package-swift`. Read every exit code directly and
+   confirm the new test file ran (the count went up and the file name appears).
 4. Commit: the Step 2 refactor as `chore: dispatch completions by provider`, then
    `feat: add <Provider> provider` for the rest. Do not run `just release`. Adding a
    provider is a minor release, and releasing is the user's call.

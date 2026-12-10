@@ -2,6 +2,12 @@ pre-commit:
   commands:
     check-static:
       run: just check-static
+    swift-format:
+      glob: "{swift/**/*.swift,Package.swift}"
+      run: test "$(uname -s)" != Darwin || just -f swift/Justfile format-check
+    swift-lint:
+      glob: "{swift/**/*.swift,Package.swift}"
+      run: test "$(uname -s)" != Darwin || just -f swift/Justfile lint
 
 pre-push:
   piped: true
@@ -12,3 +18,11 @@ pre-push:
     check-package:
       run: curtains run -- just check-package
       priority: 2
+    swift-check:
+      glob: "{swift/**,Package.swift,spec/**}"
+      run: test "$(uname -s)" != Darwin || curtains run -- just -f swift/Justfile check
+      priority: 3
+    swift-check-package:
+      glob: "{swift/**,Package.swift,spec/**}"
+      run: test "$(uname -s)" != Darwin || curtains run -- just -f swift/Justfile check-package
+      priority: 4
