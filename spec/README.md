@@ -469,7 +469,9 @@ Duplicate object keys at any depth in a successful provider response cause
 the error code from the HTTP status. Swift strings cannot hold an unpaired
 UTF-16 surrogate, so the Swift package reads each unpaired `\uD800`–`\uDFFF`
 escape in any JSON it parses as U+FFFD, and keys that differ only in such
-escapes are duplicates there.
+escapes are duplicates there. The TypeScript package decodes response bytes
+as UTF-8 only (an optional BOM is stripped); Swift and Python also accept
+UTF-16 and UTF-32 bodies.
 If the body times out or the connection drops after the status arrives, an HTTP
 error status maps as usual and a 2xx status keeps the failure's code, such as
 `timeout` or `network_error`, with that status.
