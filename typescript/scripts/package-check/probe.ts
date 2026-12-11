@@ -1,0 +1,320 @@
+import {
+  Client,
+  CamlockError,
+  CredentialSource,
+  ErrorCode,
+  Privacy,
+  Provider,
+  RequestKind,
+  Settings,
+  Task,
+  providers,
+  type FetchLike,
+  type JSONObject,
+  type KeyStore,
+  type ResponseLike,
+} from 'camlock';
+import { CamlockError as SubpathError } from 'camlock/errors';
+
+const KEY = 'synthetic-key';
+const ENTRY = {
+  id: 'example/embedding-model',
+  name: 'Example: Embedding Model',
+  context_length: 8192,
+  pricing: { prompt: '0.00000002', completion: '0' },
+  supported_parameters: [],
+  endpoints: ['/api/v1/embeddings'],
+};
+const LABEL = '{"label":{"category":"billing","reason":"Duplicate"}}';
+
+const LABEL_SCHEMA: JSONObject = {
+  type: 'object',
+  properties: {
+    label: {
+      type: 'object',
+      properties: { category: { type: 'string' }, reason: { type: 'string' } },
+      required: ['category', 'reason'],
+      additionalProperties: false,
+    },
+  },
+  required: ['label'],
+  additionalProperties: false,
+};
+
+function expect(condition: boolean, message: string): void {
+  if (!condition) throw new Error(`probe failed: ${message}`);
+}
+
+function reply(body: unknown, status = 200): ResponseLike {
+  const text = JSON.stringify(body);
+  const bytes = Uint8Array.from(text, (character) => character.charCodeAt(0));
+  return {
+    status,
+    headers: { get: (name) => (name.toLowerCase() === 'content-type' ? 'application/json' : null) },
+    body: null,
+    arrayBuffer: () => Promise.resolve(bytes.buffer),
+  };
+}
+
+function record(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+}
+
+function syntheticFetch(steps: string[]): FetchLike {
+  return (url, init) => {
+    const method = init?.method ?? 'GET';
+    const [path = '', search] = url.replace('https://openrouter.ai', '').split('?');
+    const query = search === undefined ? '' : `?${search}`;
+    steps.push(`${method} ${path}${query}`);
+    const catalog = /^\/api\/v1\/(?:models|model\/|endpoints\/zdr)/.test(path);
+    expect(
+      catalog || init?.headers['Authorization'] === `Bearer ${KEY}`,
+      `authorization for ${path}`,
+    );
+    const body = record(init?.body === undefined ? undefined : JSON.parse(init.body));
+    const route = `${method} ${path}`;
+    switch (route) {
+      case 'GET /api/v1/key':
+        return Promise.resolve(
+          reply({ data: { is_management_key: false, limit: 10, usage: 1, limit_remaining: 9 } }),
+        );
+      case 'POST /api/v1/chat/completions': {
+        const structured = record(body['response_format'])['json_schema'] !== undefined;
+        return Promise.resolve(
+          reply({
+            model: body['model'],
+            choices: [
+              { finish_reason: 'stop', message: { content: structured ? LABEL : 'Synthetic.' } },
+            ],
+            usage: { prompt_tokens: 3, completion_tokens: 2, cost: 0.0001 },
+          }),
+        );
+      }
+      case 'POST /api/alpha/decisions': {
+        const answers =
+          record(body['questions'])['choice'] === undefined
+            ? { overdue: { type: 'noul', noul: 0.93 } }
+            : {
+                choice: {
+                  type: 'choice',
+                  choice: 'billing',
+                  probabilities: { support: 0.25, billing: 0.75 },
+                },
+              };
+        return Promise.resolve(
+          reply({
+            model: 'example/serving-decision-model',
+            answers,
+            usage: { input_tokens: 10, output_tokens: 0, cost: 0.0001 },
+          }),
+        );
+      }
+      case 'POST /api/v1/embeddings':
+        return Promise.resolve(
+          reply({
+            model: 'example/serving-embedding-model',
+            data: [
+              { index: 0, embedding: 'AACAPgAAAD8=' },
+              { index: 1, embedding: 'AACAPwAAAEA=' },
+            ],
+            usage: { prompt_tokens: 6, total_tokens: 6 },
+          }),
+        );
+      case 'POST /api/v1/rerank':
+        return Promise.resolve(
+          reply({
+            model: 'example/serving-rerank-model',
+            results: [
+              { index: 0, relevance_score: 0.25 },
+              { index: 2, relevance_score: 0.75 },
+            ],
+          }),
+        );
+      case 'GET /api/v1/model/example/embedding-model':
+        return Promise.resolve(reply({ data: ENTRY }));
+      case 'GET /api/v1/models':
+        expect(query === '?output_modalities=embeddings', 'models query');
+        return Promise.resolve(reply({ data: [ENTRY] }));
+      case 'GET /api/v1/endpoints/zdr':
+        return Promise.resolve(
+          reply({ data: [{ model_id: 'example/embedding-model', safety_retention: false }] }),
+        );
+      case 'POST /api/v1/batches':
+        return Promise.resolve(reply({ id: 'batch_probe', status: 'validating' }, 202));
+      case 'GET /api/v1/batches/batch_probe':
+        return Promise.resolve(
+          reply({
+            id: 'batch_probe',
+            status: 'completed',
+            model: 'example/batch-model',
+            request_counts: { total: 2, completed: 1, failed: 1 },
+          }),
+        );
+      case 'GET /api/v1/batches/batch_probe/results':
+        expect(query.includes('cursor=cursor-1') && query.includes('limit=100'), 'results query');
+        return Promise.resolve(
+          reply({
+            data: [
+              {
+                custom_id: 'invoice-1',
+                error: null,
+                response: {
+                  status_code: 200,
+                  body: {
+                    model: 'example/serving-batch-model',
+                    choices: [
+                      { finish_reason: 'stop', message: { role: 'assistant', content: LABEL } },
+                    ],
+                  },
+                },
+              },
+              {
+                custom_id: 'invoice-2',
+                response: null,
+                error: { code: 500, message: 'synthetic' },
+              },
+            ],
+            has_more: false,
+            next_cursor: null,
+          }),
+        );
+      case 'POST /api/v1/batches/batch_probe/cancel':
+        return Promise.resolve(reply({ id: 'batch_probe', status: 'cancelling' }));
+      case 'DELETE /api/v1/batches/batch_probe':
+        return Promise.resolve(reply({ id: 'batch_probe', object: 'batch' }));
+      default:
+        throw new Error(`unexpected request ${route}`);
+    }
+  };
+}
+
+async function expectCode(call: () => Promise<unknown>, code: ErrorCode): Promise<void> {
+  try {
+    await call();
+  } catch (error) {
+    expect(error instanceof CamlockError && error.code === code, `expected ${code}`);
+    return;
+  }
+  throw new Error(`probe failed: ${code} not thrown`);
+}
+
+export async function runProcesslessProbe(): Promise<void> {
+  const settings = new Settings(Provider.OPENROUTER, CredentialSource.ENVIRONMENT);
+  const client = new Client([new Task('summary', 'small')], {
+    fetch: () => Promise.reject(new Error('probe failed: unexpected request')),
+  });
+  await expectCode(
+    () => client.complete(settings, 'summary', [{ role: 'user', content: 'Synthetic prompt' }]),
+    ErrorCode.MISSING_KEY,
+  );
+}
+
+export async function runProbe(): Promise<number> {
+  expect(CamlockError === SubpathError, 'camlock and camlock/errors share CamlockError');
+  expect(providers()[0]?.provider === Provider.OPENROUTER, 'providers');
+
+  const settings = new Settings(Provider.OPENROUTER, CredentialSource.ENVIRONMENT);
+  const round = Settings.fromMapping(settings.toMapping());
+  expect(round.credentialSource === 'environment', 'settings mapping');
+  await expectCode(
+    () => Promise.resolve(Settings.fromMapping({ provider: 'openrouter' })),
+    ErrorCode.INVALID_SETTINGS,
+  );
+
+  const stored = new Map<Provider, string>();
+  const keyStore: KeyStore = {
+    getKey: (provider) => stored.get(provider) ?? null,
+    setKey: (provider, key) => {
+      stored.set(provider, key);
+    },
+  };
+  const tasks = [
+    new Task('summary', 'small'),
+    new Task('labels', 'standard'),
+    new Task('review', { openrouter: 'example/decision-model' }),
+    new Task('embed', { openrouter: 'example/embedding-model' }, Privacy.STANDARD),
+    new Task('rank', { openrouter: 'example/rerank-model' }),
+    new Task('batch', { openrouter: 'example/batch-model' }),
+  ];
+  const steps: string[] = [];
+  const client = new Client(tasks, {
+    keyStore,
+    environment: { OPENROUTER_API_KEY: KEY },
+    fetch: syntheticFetch(steps),
+  });
+  expect(client.canSaveKeys, 'canSaveKeys');
+  expect((await client.status(settings)).keyAvailable, 'status');
+  expect((await client.status(null)).settings === null, 'status without settings');
+
+  await client.testConnection(settings);
+  expect((await client.keyStatus(settings)).remaining === 9, 'keyStatus');
+  const appSettings = new Settings(Provider.OPENROUTER, CredentialSource.APP_KEY);
+  await client.configure(appSettings, { apiKey: KEY });
+  expect(stored.get(Provider.OPENROUTER) === KEY, 'configure stores the key');
+  expect((await client.status(appSettings)).keyAvailable, 'app key status');
+
+  const messages = [{ role: 'user', content: 'Synthetic prompt' }] as const;
+  const summary = await client.complete(settings, 'summary', messages);
+  expect(summary.text === 'Synthetic.' && summary.parsed === null, 'plain completion');
+  const structured = await client.complete(settings, 'labels', messages, {
+    schema: LABEL_SCHEMA,
+  });
+  expect(record(record(structured.parsed)['label'])['category'] === 'billing', 'structured');
+
+  const decision = await client.decide(settings, 'review', {
+    state: 's',
+    questions: { overdue: 'Is it?' },
+  });
+  expect(decision.answers.get('overdue') === 0.93, 'decide');
+  const choice = await client.choose(settings, 'review', {
+    state: 's',
+    instructions: 'Pick',
+    options: { support: 'Support', billing: 'Billing' },
+  });
+  expect(choice.winner === 'billing' && choice.probabilities.get('support') === 0.25, 'choose');
+  const embeddings = await client.embed(settings, 'embed', ['a', 'b'], { dimensions: 2 });
+  expect(embeddings.dimensions === 2 && embeddings.vectors[1]?.[1] === 2, 'embed');
+  const ranking = await client.rerank(settings, 'rank', {
+    query: 'q',
+    documents: ['a', 'b', 'c'],
+    topN: 2,
+  });
+  expect(
+    ranking.results.some((item) => item.index === 2),
+    'rerank',
+  );
+
+  const info = await client.modelInfo(Provider.OPENROUTER, 'embed');
+  expect(info.requestKinds.has(RequestKind.EMBEDDING), 'modelInfo kinds');
+  expect(info.pricing.prompt === '0.00000002', 'modelInfo exact decimal price');
+  const models = await client.listModels(Provider.OPENROUTER, RequestKind.EMBEDDING, {
+    privacy: Privacy.ZDR,
+  });
+  expect(models.length === 1 && models[0]?.zdrAvailable === true, 'listModels');
+
+  const job = await client.submitBatch(
+    settings,
+    'batch',
+    [
+      { id: 'invoice-1', messages },
+      { id: 'invoice-2', messages },
+    ],
+    { schema: LABEL_SCHEMA },
+  );
+  expect(job.id === 'batch_probe', 'submitBatch');
+  const status = await client.batchStatus(settings, job.id);
+  expect(status.status === 'completed' && status.counts?.failed === 1, 'batchStatus');
+  const page = await client.batchResults(settings, job.id, {
+    schema: LABEL_SCHEMA,
+    cursor: 'cursor-1',
+    limit: 100,
+  });
+  expect(page.results.length === 2 && !page.hasMore, 'batchResults');
+  expect(page.results[0]?.completion?.parsed !== null, 'batch structured result');
+  expect(page.results[1]?.completion === null && page.results[1].error !== null, 'batch error');
+  expect((await client.cancelBatch(settings, job.id)).status === 'cancelling', 'cancelBatch');
+  await client.deleteBatch(settings, job.id);
+
+  expect(steps.length === 18, `request count ${String(steps.length)}`);
+  return steps.length;
+}

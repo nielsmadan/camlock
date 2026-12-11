@@ -32,4 +32,12 @@ build:
 test:
     npm test
 
+pack:
+    npm run build
+    mkdir -p ../.cache/typescript/pack
+    npm pack --pack-destination ../.cache/typescript/pack
+
+check-package *args: deps-check
+    node scripts/package_check.mjs {{args}}
+
 check: deps-check format-check lint typecheck build test
