@@ -1,0 +1,84 @@
+export const ErrorCode = {
+  INVALID_SETTINGS: 'invalid_settings',
+  INVALID_TASK: 'invalid_task',
+  UNKNOWN_TASK: 'unknown_task',
+  INVALID_REQUEST: 'invalid_request',
+  INVALID_SCHEMA: 'invalid_schema',
+  VALIDATION_UNAVAILABLE: 'validation_unavailable',
+  MISSING_KEY: 'missing_key',
+  MALFORMED_KEY: 'malformed_key',
+  KEY_REJECTED: 'key_rejected',
+  MANAGEMENT_KEY: 'management_key',
+  STORE_UNAVAILABLE: 'store_unavailable',
+  CREDITS_REQUIRED: 'credits_required',
+  RATE_LIMITED: 'rate_limited',
+  FORBIDDEN: 'forbidden',
+  NETWORK_ERROR: 'network_error',
+  TIMEOUT: 'timeout',
+  PROVIDER_ERROR: 'provider_error',
+  PRIVACY_UNAVAILABLE: 'privacy_unavailable',
+  INVALID_RESPONSE: 'invalid_response',
+  INCOMPLETE_RESPONSE: 'incomplete_response',
+  CONTENT_FILTERED: 'content_filtered',
+  INVALID_STRUCTURED_OUTPUT: 'invalid_structured_output',
+  BATCH_NOT_FOUND: 'batch_not_found',
+  BATCH_NOT_READY: 'batch_not_ready',
+  BATCH_EXPIRED: 'batch_expired',
+} as const;
+export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];
+
+const MESSAGES: ReadonlyMap<ErrorCode, string> = new Map<ErrorCode, string>([
+  [ErrorCode.INVALID_SETTINGS, 'Use a supported provider and credential_source in settings.'],
+  [
+    ErrorCode.INVALID_TASK,
+    'Use a registered task with a unique nonblank name and a model policy this request supports.',
+  ],
+  [ErrorCode.UNKNOWN_TASK, 'Choose a task registered with this Camlock client.'],
+  [ErrorCode.INVALID_REQUEST, 'Camlock received an invalid request.'],
+  [ErrorCode.INVALID_SCHEMA, 'Supply a valid object JSON Schema.'],
+  [ErrorCode.VALIDATION_UNAVAILABLE, 'Camlock could not run structured output validation.'],
+  [ErrorCode.MISSING_KEY, 'Set OPENROUTER_API_KEY or configure a dedicated app key.'],
+  [
+    ErrorCode.MALFORMED_KEY,
+    'Replace the selected key with a regular OpenRouter API key without whitespace.',
+  ],
+  [ErrorCode.KEY_REJECTED, 'OpenRouter rejected the selected API key.'],
+  [ErrorCode.MANAGEMENT_KEY, 'Use a regular OpenRouter API key for this operation.'],
+  [ErrorCode.STORE_UNAVAILABLE, 'Camlock could not access the app credential store.'],
+  [ErrorCode.CREDITS_REQUIRED, 'OpenRouter requires available credits for this request.'],
+  [ErrorCode.RATE_LIMITED, 'OpenRouter rate limited the request.'],
+  [ErrorCode.FORBIDDEN, 'OpenRouter denied permission for this request.'],
+  [ErrorCode.NETWORK_ERROR, 'Camlock could not reach OpenRouter.'],
+  [ErrorCode.TIMEOUT, 'The OpenRouter request or structured output validation timed out.'],
+  [ErrorCode.PROVIDER_ERROR, 'OpenRouter could not complete the request.'],
+  [
+    ErrorCode.PRIVACY_UNAVAILABLE,
+    'No provider endpoint for this model meets the required privacy settings.',
+  ],
+  [ErrorCode.INVALID_RESPONSE, 'OpenRouter returned an invalid response.'],
+  [ErrorCode.INCOMPLETE_RESPONSE, 'OpenRouter returned an incomplete completion.'],
+  [ErrorCode.CONTENT_FILTERED, 'The provider filtered the response.'],
+  [ErrorCode.INVALID_STRUCTURED_OUTPUT, 'The completion did not match the JSON Schema.'],
+  [ErrorCode.BATCH_NOT_FOUND, 'The batch job was not found.'],
+  [ErrorCode.BATCH_NOT_READY, 'The batch job has not finished yet.'],
+  [ErrorCode.BATCH_EXPIRED, 'The batch results are no longer available.'],
+]);
+
+export interface CamlockErrorOptions {
+  readonly statusCode?: number | null | undefined;
+  readonly retryAfter?: number | null | undefined;
+}
+
+export class CamlockError extends Error {
+  readonly code: ErrorCode;
+  readonly statusCode: number | null;
+  readonly retryAfter: number | null;
+
+  constructor(code: ErrorCode, options?: CamlockErrorOptions) {
+    super(MESSAGES.get(code) ?? 'Camlock error.');
+    this.name = 'CamlockError';
+    this.code = code;
+    this.statusCode = options?.statusCode ?? null;
+    this.retryAfter = options?.retryAfter ?? null;
+  }
+}
