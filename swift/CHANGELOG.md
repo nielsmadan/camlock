@@ -1,5 +1,9 @@
 # Changelog
 
+`curtains` writes each release's section from its commit messages when the release is cut.
+Don't edit this file by hand or add an `Unreleased` section; `curtains` refuses to release while
+one is present.
+
 ## 0.1.1 - 2026-12-10
 
 No user-facing changes.
