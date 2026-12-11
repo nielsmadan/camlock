@@ -1,0 +1,35 @@
+{
+  "name": "Camlock for TypeScript",
+  "branch": "main",
+  "initial_version": "0.1.0",
+  "sign": true,
+  "changelog": "typescript/CHANGELOG.md",
+  "tag_prefix": "typescript-v",
+  "history_paths": ["typescript", "spec"],
+  "tools": ["git", "just", "node", "npm"],
+  "preflight": [
+    ["just", "check-typescript"],
+    ["just", "check-package-typescript"]
+  ],
+  "stages": [
+    {
+      "files": ["typescript/package.json", "typescript/package-lock.json"],
+      "commands": [
+        [
+          "npm",
+          "--prefix",
+          "typescript",
+          "version",
+          "{version}",
+          "--no-git-tag-version",
+          "--allow-same-version"
+        ]
+      ],
+      "checks": [["just", "check-package-typescript"]],
+      "message": "chore: release TypeScript {version}"
+    }
+  ],
+  "repository": "nielsmadan/camlock",
+  "workflow": "release-typescript.yml",
+  "success_message": "camlock on npm and a TypeScript GitHub release"
+}

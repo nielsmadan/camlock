@@ -4,6 +4,7 @@ default: check
 
 setup:
     cd python && uv sync --locked
+    just -f typescript/Justfile setup
     lefthook install
 
 [working-directory: "python"]
@@ -42,9 +43,16 @@ check-swift:
 check-package-swift:
     just -f swift/Justfile check-package
 
+check-typescript:
+    just -f typescript/Justfile check
+
+[positional-arguments]
+check-package-typescript *args:
+    just -f typescript/Justfile check-package "$@"
+
 [positional-arguments]
 release component *args:
-    @case "$1" in python|swift) ;; *) echo "usage: just release <python|swift> [curtains arguments]" >&2; exit 2 ;; esac
+    @case "$1" in python|swift|typescript) ;; *) echo "usage: just release <python|swift|typescript> [curtains arguments]" >&2; exit 2 ;; esac
     @component="$1"; shift; LEFTHOOK=0 curtains --config "$component/scripts/release.json" "$@"
 
 [positional-arguments]
@@ -54,7 +62,7 @@ release-all *args:
     release() { "{{just_executable()}}" --justfile "{{justfile()}}" release "$@"; }
     names() { if [ "$#" -gt 0 ]; then echo "$*"; else echo none; fi; }
     ready=()
-    for component in python swift; do
+    for component in python swift typescript; do
         status=0
         preview=$(release "$component" --dry-run 2>&1) || status=$?
         if [ "$status" -eq 3 ]; then

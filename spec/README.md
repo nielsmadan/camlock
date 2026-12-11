@@ -483,6 +483,14 @@ Key checks, key status, catalog lookups, completions, decisions, choices,
 embeddings, rankings, batch jobs, and batch result pages accept response bodies
 up to 16 MiB with identity encoding.
 
+## TypeScript
+
+The TypeScript package follows this contract and runs every fixture. Its `pattern` dialect is the
+same ECMA-262 subset as Swift's. Prices stay exact decimal strings (`ExactDecimal`), not
+numbers. Over browser `fetch` it cannot set `Accept-Encoding`, so a response with a
+non-identity `Content-Encoding` is `invalid_response`; `Retry-After` is read only when the
+response exposes it; and `timeout` applies to the headers and to each body read.
+
 ## Conformance fixtures
 
 [Contract fixtures](fixtures/contracts.json) contain supported settings,

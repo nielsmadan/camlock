@@ -11,3 +11,5 @@ dist/
 .DS_Store
 .build/
 .swiftpm/
+node_modules/
+*.tgz

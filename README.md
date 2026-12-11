@@ -1,6 +1,6 @@
 # Camlock
 
-Camlock gives Python and Swift applications named model tasks and explicit OpenRouter
+Camlock gives Python, Swift and TypeScript applications named model tasks and explicit OpenRouter
 connections. The host application owns settings, tasks, prompts, and schemas.
 Camlock verifies the selected key, reports its budget, looks up models in the
 provider's public catalog, sends completion, decision, choice, embedding, and
@@ -11,6 +11,7 @@ documents go to OpenRouter and the serving provider.
 
 - [Python package](python/README.md)
 - [Swift package](swift/README.md)
+- [TypeScript package](typescript/README.md)
 - [Command-line example](python/examples/README.md)
 - [Shared contract and test fixtures](spec/README.md)
 
@@ -35,7 +36,8 @@ credential backend. The build and install may download Python dependencies.
 [Curtaincall](https://github.com/nielsmadan/curtaincall) (`brew install
 nielsmadan/tap/curtaincall`). It takes `patch`, `minor`, `major` or an exact version, and
 `--dry-run` previews without running anything. Tags are `python-vX.Y.Z`.
-`just release swift` does the same for Swift with `vX.Y.Z` tags, and `just release-all`
+`just release swift` does the same for Swift with `vX.Y.Z` tags, `just release typescript` for
+TypeScript with `typescript-vX.Y.Z` tags, and `just release-all`
 confirms once, then releases every component with changes (`--dry-run` only previews).
 
 Before the first release, add a pending PyPI trusted publisher for project `camlock`,
@@ -58,5 +60,15 @@ root `Package.swift`. On macOS, `just check-swift` runs formatting, lint, a
 warnings-as-errors build and tests, and `just check-package-swift` runs package QA
 (needs `just setup`). Set `CAMLOCK_SWIFT_DISABLE_SANDBOX=1` under nono. Swift releases
 use `just release swift` and `vX.Y.Z` tags; see [swift/README.md](swift/README.md).
+
+## TypeScript
+
+The `camlock` npm package (Node.js 22.14+, Bun, Deno, edge runtimes and browsers; no runtime
+dependencies) lives in `typescript/`. `just setup` runs `npm ci` there. `just check-typescript`
+runs format, lint, type-check, build and tests, and `just check-package-typescript` checks the
+packed tarball; neither is part of `just check`. Releases use `just release typescript` and
+`typescript-vX.Y.Z` tags, publish to npm through a trusted publisher
+(workflow `release-typescript.yml`, no token), and need a manually published `0.0.0`
+placeholder first; see [typescript/README.md](typescript/README.md).
 
 Camlock uses the [MIT License](LICENSE).

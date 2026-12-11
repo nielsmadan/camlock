@@ -8,6 +8,12 @@ pre-commit:
     swift-lint:
       glob: "{swift/**/*.swift,Package.swift}"
       run: test "$(uname -s)" != Darwin || just -f swift/Justfile lint
+    typescript-format:
+      glob: "typescript/**"
+      run: just -f typescript/Justfile format-check
+    typescript-lint:
+      glob: "typescript/**"
+      run: just -f typescript/Justfile lint
 
 pre-push:
   piped: true
@@ -26,3 +32,11 @@ pre-push:
       glob: "{swift/**,Package.swift,spec/**}"
       run: test "$(uname -s)" != Darwin || curtains run -- just -f swift/Justfile check-package
       priority: 4
+    typescript-check:
+      glob: "{typescript/**,spec/**,python/src/camlock/_schema.py,swift/scripts/schema_differential_cases.json}"
+      run: curtains run -- just check-typescript
+      priority: 5
+    typescript-check-package:
+      glob: "{typescript/**,spec/**,python/src/camlock/_schema.py,swift/scripts/schema_differential_cases.json}"
+      run: curtains run -- just check-package-typescript
+      priority: 6

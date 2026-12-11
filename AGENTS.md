@@ -1,10 +1,12 @@
 # Camlock
 
 Camlock gives applications named model tasks and explicit OpenRouter connections. The shared
-contract and synthetic fixtures live in `spec/`; the Python package lives in `python/` and the
-Swift package in `swift/` (read `swift/AGENTS.md` first). Read `spec/README.md` before changing
-behavior a fixture covers, and update the fixtures with it. Both packages run every fixture: a
-new fixture section needs a Swift driver too, or Swift's `FixtureCoverageTests` fails in CI.
+contract and synthetic fixtures live in `spec/`; the Python package lives in `python/`, the
+Swift package in `swift/` (read `swift/AGENTS.md` first) and the TypeScript package in
+`typescript/` (read `typescript/AGENTS.md` first). Read `spec/README.md` before changing
+behavior a fixture covers, and update the fixtures with it. All three packages run every fixture: a
+new fixture section needs a Swift and a TypeScript driver too, or `FixtureCoverageTests` and
+`fixture-coverage.test.ts` fail in CI.
 
 ## Commands
 
@@ -22,16 +24,23 @@ new fixture section needs a Swift driver too, or Swift's `FixtureCoverageTests` 
   them. The release workflow and CI both run it.
 - `just check-swift` / `just check-package-swift` (macOS only): Swift format, lint, build, tests
   and package QA. The Python recipes above stay Python-only.
-- `just release python|swift [patch|minor|major|VERSION] [--dry-run]`: release one package with
-  Curtaincall's `curtains` from `<language>/scripts/release.json`. Tags are `python-vX.Y.Z` and
-  `vX.Y.Z` (Swift). `just release-all --dry-run` previews both; without `--dry-run` it
-  confirms once, then releases every ready component with `--yes`.
+- `just check-typescript` / `just check-package-typescript`: format, lint, type-check, build and
+  tests, and package QA of the packed npm tarball. They are not part of `just check`; the
+  pre-push hook runs them when `typescript/`, `spec/`, the Python schema or the shared schema
+  cases changed. `just setup` also runs `npm ci` in `typescript/`.
+- `just release python|swift|typescript [patch|minor|major|VERSION] [--dry-run]`: release one
+  package with Curtaincall's `curtains` from `<language>/scripts/release.json`. Tags are
+  `python-vX.Y.Z`, `vX.Y.Z` (Swift) and `typescript-vX.Y.Z`. `just release-all --dry-run`
+  previews all; without `--dry-run` it confirms once, then releases every ready component with
+  `--yes`.
 
 ## Releases
 
 Swift releases use `just release swift` with `vX.Y.Z` tags, start `release-swift.yml` and
-follow the same flow with `swift/CHANGELOG.md`; see `swift/README.md`. After adding or changing
-a workflow, run `gh actions-lock` before pushing.
+follow the same flow with `swift/CHANGELOG.md`; see `swift/README.md`. TypeScript releases use
+`just release typescript` and `release-typescript.yml`, which publishes the exact checked tarball
+to npm with a trusted publisher; see `typescript/README.md`. After adding or changing a
+workflow, run `gh actions-lock` before pushing.
 
 `just release python` runs `just check` and `just check-package`, sets the version with
 `uv version`, adds the release's entry to the top of `python/CHANGELOG.md` (`just release
