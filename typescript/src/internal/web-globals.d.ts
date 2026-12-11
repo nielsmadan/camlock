@@ -11,9 +11,12 @@ declare class TextDecoder {
 declare class AbortController {
   readonly signal: {
     readonly aborted: boolean;
-    readonly reason?: unknown;
+    readonly reason: unknown;
+    readonly onabort: { handle(event: unknown): unknown }['handle'] | null;
+    throwIfAborted(): void;
     addEventListener(type: 'abort', listener: () => void, options?: { once?: boolean }): void;
     removeEventListener(type: 'abort', listener: () => void): void;
+    dispatchEvent(event: never): boolean;
   };
   abort(reason?: unknown): void;
 }

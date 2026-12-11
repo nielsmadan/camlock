@@ -354,11 +354,23 @@ export interface ResponseLike {
   readonly body?: ReadableStreamLike | null | undefined;
   arrayBuffer(): Promise<ArrayBuffer>;
 }
+// Shaped so the platform fetch's RequestInit accepts it under exactOptionalPropertyTypes.
+export interface FetchSignalLike {
+  readonly aborted: boolean;
+  readonly reason: unknown;
+  readonly onabort: { handle(event: unknown): unknown }['handle'] | null;
+  throwIfAborted(): void;
+  addEventListener(type: string, listener: unknown, options?: unknown): void;
+  removeEventListener(type: string, listener: unknown, options?: unknown): void;
+  dispatchEvent(event: never): boolean;
+}
 export interface FetchRequestInit {
   readonly method: string;
   readonly headers: Readonly<Record<string, string>>;
-  readonly body?: string | undefined;
+  readonly body?: string;
   readonly redirect: 'manual';
-  readonly signal?: AbortSignalLike | undefined;
+  readonly signal?: FetchSignalLike;
 }
-export type FetchLike = (url: string, init?: FetchRequestInit) => Promise<ResponseLike>;
+export type FetchLike = {
+  fetch(url: string, init?: FetchRequestInit): Promise<ResponseLike>;
+}['fetch'];

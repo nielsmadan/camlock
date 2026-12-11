@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildTaskRegistry,
@@ -20,28 +19,8 @@ import {
   stripUnicodeWhitespace,
 } from '../src/internal/text.js';
 import { CamlockError as ErrorsEntryError } from '../src/errors.js';
-
-interface Fixtures {
-  settings: {
-    valid: { name: string; mapping: unknown }[];
-    invalid: { name: string; mapping: unknown; error: string }[];
-  };
-  task_privacy: {
-    valid: { name: string; privacy?: string; expected: string }[];
-    invalid: { name: string; privacy: unknown; error: string }[];
-  };
-  level_models: { provider: string; level: string; expected: string }[];
-  pinned_models: {
-    name: string;
-    provider: string;
-    models: Record<string, string>;
-    expected: string;
-  }[];
-}
-
-const fixtures = JSON.parse(
-  readFileSync(new URL('../../spec/fixtures/contracts.json', import.meta.url), 'utf8'),
-) as Fixtures;
+import { contractDrivers } from './helpers/contract-drivers.js';
+import { groupCases } from './helpers/fixtures.js';
 
 function codeOf(fn: () => unknown): string {
   try {
@@ -54,31 +33,12 @@ function codeOf(fn: () => unknown): string {
 }
 
 describe('fixtures', () => {
-  it.each(fixtures.settings.valid)('settings valid: $name', ({ mapping }) => {
-    const settings = Settings.fromMapping(mapping);
-    expect(settings.toMapping()).toEqual(mapping);
-  });
-
-  it.each(fixtures.settings.invalid)('settings invalid: $name', ({ mapping, error }) => {
-    expect(codeOf(() => Settings.fromMapping(mapping))).toBe(error);
-  });
-
-  it.each(fixtures.task_privacy.valid)('privacy valid: $name', ({ privacy, expected }) => {
-    const task = new Task('t', ModelLevel.SMALL, privacy as Privacy | undefined);
-    expect(task.privacy).toBe(expected);
-  });
-
-  it.each(fixtures.task_privacy.invalid)('privacy invalid: $name', ({ privacy, error }) => {
-    expect(codeOf(() => new Task('t', ModelLevel.SMALL, privacy as Privacy))).toBe(error);
-  });
-
-  it.each(fixtures.level_models)('level model: $level', ({ provider, level, expected }) => {
-    expect(new Task('t', level as ModelLevel).resolveModel(provider as Provider)).toBe(expected);
-  });
-
-  it.each(fixtures.pinned_models)('pinned model: $name', ({ provider, models, expected }) => {
-    expect(new Task('t', models).resolveModel(provider as Provider)).toBe(expected);
-  });
+  for (const group of Object.keys(contractDrivers)) {
+    const driver = contractDrivers[group];
+    it.each(groupCases('contracts', group))(`${group}: $id`, async ({ item }) => {
+      await driver?.(item);
+    });
+  }
 });
 
 const EXPECTED_MESSAGES: readonly (readonly [string, string])[] = [

@@ -2,6 +2,7 @@ import type {
   AbortSignalLike,
   FetchLike,
   FetchRequestInit,
+  FetchSignalLike,
   HeadersLike,
   ReadableStreamReaderLike,
   ResponseLike,
@@ -195,8 +196,8 @@ class Session {
     signal?.addEventListener('abort', this.#onAbort, { once: true });
   }
 
-  get fetchSignal(): AbortSignalLike | undefined {
-    return this.#controller?.signal ?? this.#signal;
+  get fetchSignal(): FetchSignalLike | undefined {
+    return this.#controller?.signal;
   }
 
   get callerAborted(): boolean {

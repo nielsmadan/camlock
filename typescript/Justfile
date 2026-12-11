@@ -27,7 +27,7 @@ typecheck:
 
 build:
     npm run build
-    @! grep -rEnw 'reference|node:[a-z]+|@types/node|AbortSignal|Response|RequestInit|Headers|URL|Request' dist/index.d.ts dist/errors.d.ts || { echo "dist declarations reference Node or DOM types" >&2; exit 1; }
+    @! grep -rEnw --include='*.d.ts' 'reference|node:[a-z]+|@types/node|AbortSignal|Response|RequestInit|Headers|URL|Request' dist || { echo "dist declarations reference Node or DOM types" >&2; exit 1; }
 
 test:
     npm test

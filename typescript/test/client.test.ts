@@ -1,0 +1,793 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  Client,
+  CredentialSource,
+  ModelLevel,
+  Provider,
+  Settings,
+  Task,
+  type ErrorCode,
+  type KeyStore,
+  type ResponseLike,
+} from '../src/index.js';
+import {
+  isStrictJsonObject,
+  parseStrictJsonObject,
+  type StrictJsonValue,
+} from '../src/internal/json.js';
+import {
+  API,
+  captureError,
+  ENV_NAME,
+  expectFailure,
+  jsonObject,
+  jsonResponse,
+  mockFetch,
+  RecordingStore,
+  rejectingFetch,
+  respondWith,
+  sentPayload,
+  SYNTHETIC_KEY,
+  type MockFetch,
+} from './helpers/fixtures.js';
+import {
+  APP_SETTINGS,
+  BATCH_ID,
+  BATCH_ITEMS,
+  BATCHES_URL,
+  chatBody,
+  ENV_SETTINGS,
+  envClient,
+  PINNED_MODEL,
+  standardTasks,
+  structuredSchema,
+  SYNTHETIC_MESSAGES,
+} from './helpers/openrouter-drivers.js';
+
+const KEY_BODY = jsonObject([['data', jsonObject([['is_management_key', false]])]]);
+
+function keyResponse(): ResponseLike {
+  return jsonResponse(KEY_BODY);
+}
+
+function strictClient(tasks: Task[] = standardTasks()): {
+  client: Client;
+  store: RecordingStore;
+  mock: MockFetch;
+} {
+  const store = new RecordingStore(null, true);
+  const mock = rejectingFetch();
+  return {
+    client: new Client(tasks, { keyStore: store, environment: {}, fetch: mock.fetch }),
+    store,
+    mock,
+  };
+}
+
+function appClient(store: KeyStore | null, mock: MockFetch = respondWith(keyResponse())): Client {
+  return new Client(standardTasks(), { keyStore: store, environment: {}, fetch: mock.fetch });
+}
+
+async function expectCode(
+  call: () => Promise<unknown>,
+  code: ErrorCode,
+  label = '',
+): Promise<void> {
+  await expectFailure({ code }, call, label);
+}
+
+function batchJobBody(status = 'validating'): ResponseLike {
+  return jsonResponse(
+    jsonObject([
+      ['id', BATCH_ID],
+      ['status', status],
+    ]),
+  );
+}
+
+function sentKeys(body: string | undefined, ...path: string[]): string[] {
+  let value: StrictJsonValue | undefined = parseStrictJsonObject(body ?? '');
+  for (const key of path) {
+    value =
+      value !== null && value !== undefined && isStrictJsonObject(value)
+        ? value.entries.get(key)
+        : undefined;
+  }
+  return value !== null && value !== undefined && isStrictJsonObject(value)
+    ? [...value.entries.keys()]
+    : [];
+}
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+describe('construction', () => {
+  it('accepts the platform fetch without a cast', () => {
+    const client = new Client([], { fetch: globalThis.fetch });
+    expect(client.canSaveKeys).toBe(false);
+  });
+
+  it('reports whether keys can be saved', () => {
+    expect(new Client().canSaveKeys).toBe(false);
+    expect(new Client([], { keyStore: null }).canSaveKeys).toBe(false);
+    expect(new Client([], { keyStore: new RecordingStore() }).canSaveKeys).toBe(true);
+  });
+
+  it('rejects invalid options and tasks', () => {
+    expect(() => new Client([], { fetch: 'fetch' as never })).toThrow('invalid request');
+    expect(() => new Client([], { environment: 3 as never })).toThrow('invalid request');
+    expect(() => new Client([], { keyStore: 'store' as never })).toThrow('invalid request');
+    expect(() => new Client([], 'options' as never)).toThrow('invalid request');
+    expect(() => new Client([{ name: 'x' } as Task])).toThrow('registered task');
+  });
+});
+
+describe('status', () => {
+  it('returns no key for missing settings', async () => {
+    await expect(new Client().status(null)).resolves.toEqual({
+      settings: null,
+      keyAvailable: false,
+    });
+  });
+
+  it('rejects settings that are not Settings', async () => {
+    const fake = { provider: 'openrouter', credentialSource: 'environment' } as Settings;
+    await expectCode(() => new Client().status(fake), 'invalid_settings');
+  });
+
+  it('reads environment keys through a record, a function or process.env', async () => {
+    const record = new Client([], { environment: { [ENV_NAME]: SYNTHETIC_KEY } });
+    expect((await record.status(ENV_SETTINGS)).keyAvailable).toBe(true);
+    const blank = new Client([], { environment: { [ENV_NAME]: ' \u3000' } });
+    expect((await blank.status(ENV_SETTINGS)).keyAvailable).toBe(false);
+    const lookup = new Client([], { environment: (name) => (name === ENV_NAME ? 'k' : undefined) });
+    expect((await lookup.status(ENV_SETTINGS)).keyAvailable).toBe(true);
+    const inherited = new Client([], {
+      environment: Object.create({ [ENV_NAME]: SYNTHETIC_KEY }) as Record<string, string>,
+    });
+    expect((await inherited.status(ENV_SETTINGS)).keyAvailable).toBe(false);
+    const throwing = new Client([], {
+      environment: () => {
+        throw new Error('boom');
+      },
+    });
+    expect((await throwing.status(ENV_SETTINGS)).keyAvailable).toBe(false);
+
+    const processClient = new Client();
+    vi.stubEnv(ENV_NAME, '');
+    expect((await processClient.status(ENV_SETTINGS)).keyAvailable).toBe(false);
+    vi.stubEnv(ENV_NAME, SYNTHETIC_KEY);
+    expect((await processClient.status(ENV_SETTINGS)).keyAvailable).toBe(true);
+  });
+
+  it('reads sync and async key stores', async () => {
+    const cases: [KeyStore, boolean][] = [
+      [new RecordingStore(SYNTHETIC_KEY), true],
+      [new RecordingStore(null), false],
+      [new RecordingStore(undefined), false],
+      [new RecordingStore('  '), false],
+      [{ getKey: () => Promise.resolve(SYNTHETIC_KEY), setKey: () => undefined }, true],
+      [{ getKey: () => Promise.resolve(undefined), setKey: () => undefined }, false],
+    ];
+    for (const [store, available] of cases) {
+      const status = await appClient(store).status(APP_SETTINGS);
+      expect(status).toEqual({ settings: APP_SETTINGS, keyAvailable: available });
+    }
+  });
+
+  it('maps store failures to store_unavailable', async () => {
+    const failing: KeyStore[] = [
+      new RecordingStore(null, true),
+      { getKey: () => Promise.reject(new Error(SYNTHETIC_KEY)), setKey: () => undefined },
+      { getKey: () => 42 as never, setKey: () => undefined },
+      { getKey: () => Promise.resolve(42 as never), setKey: () => undefined },
+      {} as KeyStore,
+    ];
+    for (const store of failing) {
+      await expectCode(() => appClient(store).status(APP_SETTINGS), 'store_unavailable');
+    }
+    await expectCode(() => appClient(null).status(APP_SETTINGS), 'store_unavailable');
+  });
+});
+
+describe('testConnection, keyStatus and configure', () => {
+  it('uses the selected key or a supplied app key', async () => {
+    const env = respondWith(keyResponse());
+    await envClient(env).testConnection(ENV_SETTINGS);
+    expect(env.requests[0]?.headers['Authorization']).toBe(`Bearer ${SYNTHETIC_KEY}`);
+
+    const store = new RecordingStore('stored-key');
+    const mock = respondWith(keyResponse());
+    await appClient(store, mock).testConnection(APP_SETTINGS, { apiKey: 'supplied-key' });
+    expect(mock.requests[0]?.headers['Authorization']).toBe('Bearer supplied-key');
+    expect(store.actions).toEqual([]);
+    await appClient(store, mock).testConnection(APP_SETTINGS);
+    expect(mock.requests[1]?.headers['Authorization']).toBe('Bearer stored-key');
+  });
+
+  it('validates keys before any request', async () => {
+    const mock = rejectingFetch();
+    const client = new Client([], {
+      environment: {},
+      keyStore: new RecordingStore(),
+      fetch: mock.fetch,
+    });
+    await expectCode(() => client.testConnection(ENV_SETTINGS, { apiKey: 'k' }), 'invalid_request');
+    await expectCode(() => client.testConnection(ENV_SETTINGS), 'missing_key');
+    await expectCode(() => client.keyStatus(ENV_SETTINGS), 'missing_key');
+    for (const apiKey of ['', ' \u2028']) {
+      await expectCode(() => client.testConnection(APP_SETTINGS, { apiKey }), 'missing_key');
+    }
+    for (const apiKey of ['a b', 'caf\u00e9', 'a\u0000', 42]) {
+      await expectCode(
+        () => client.testConnection(APP_SETTINGS, { apiKey: apiKey as string }),
+        'malformed_key',
+      );
+    }
+    const spaced = new Client([], { environment: { [ENV_NAME]: 'two words' }, fetch: mock.fetch });
+    await expectCode(() => spaced.keyStatus(ENV_SETTINGS), 'malformed_key');
+    await expectCode(() => client.keyStatus({} as Settings), 'invalid_settings');
+    expect(mock.requests).toEqual([]);
+  });
+
+  it('configures environment settings by testing the connection', async () => {
+    const mock = respondWith(keyResponse());
+    await expect(envClient(mock).configure(ENV_SETTINGS)).resolves.toBe(ENV_SETTINGS);
+    expect(mock.requests.length).toBe(1);
+    await expectCode(
+      () => envClient(rejectingFetch()).configure(ENV_SETTINGS, { apiKey: 'k' }),
+      'invalid_request',
+    );
+  });
+
+  it('verifies then saves an app key', async () => {
+    const store = new RecordingStore();
+    const mock = respondWith(keyResponse());
+    await expect(
+      appClient(store, mock).configure(APP_SETTINGS, { apiKey: 'new-key' }),
+    ).resolves.toBe(APP_SETTINGS);
+    expect(mock.requests[0]?.headers['Authorization']).toBe('Bearer new-key');
+    expect(store.actions).toEqual(['set:new-key']);
+  });
+
+  it('fails configure without a store, key or working store', async () => {
+    await expectCode(
+      () => appClient(null).configure(APP_SETTINGS, { apiKey: 'k' }),
+      'store_unavailable',
+    );
+    await expectCode(() => appClient(new RecordingStore()).configure(APP_SETTINGS), 'missing_key');
+    await expectCode(
+      () => appClient(new RecordingStore(null, true)).configure(APP_SETTINGS, { apiKey: 'k' }),
+      'store_unavailable',
+    );
+    const rejecting: KeyStore = {
+      getKey: () => null,
+      setKey: () => Promise.reject(new Error(SYNTHETIC_KEY)),
+    };
+    await expectCode(
+      () => appClient(rejecting).configure(APP_SETTINGS, { apiKey: 'k' }),
+      'store_unavailable',
+    );
+    const store = new RecordingStore();
+    const rejected = respondWith(
+      jsonResponse(jsonObject([['error', jsonObject([['message', SYNTHETIC_KEY]])]]), 401),
+    );
+    await expectFailure({ code: 'key_rejected', statusCode: 401 }, () =>
+      appClient(store, rejected).configure(APP_SETTINGS, { apiKey: 'k' }),
+    );
+    expect(store.actions).toEqual([]);
+  });
+});
+
+describe('catalog validation', () => {
+  it('checks provider, task, kind, privacy and timeout before any request', async () => {
+    const { client, mock } = strictClient();
+    await expectCode(() => client.modelInfo('other' as Provider, 'summary'), 'invalid_request');
+    await expectCode(() => client.modelInfo(Provider.OPENROUTER, ' '), 'invalid_task');
+    await expectCode(() => client.modelInfo(Provider.OPENROUTER, 'toString'), 'unknown_task');
+    await expectCode(
+      () => client.modelInfo(Provider.OPENROUTER, 'summary', { timeout: 0 }),
+      'invalid_request',
+    );
+    await expectCode(() => client.listModels('other' as Provider, 'completion'), 'invalid_request');
+    await expectCode(
+      () => client.listModels(Provider.OPENROUTER, 'chat' as never),
+      'invalid_request',
+    );
+    await expectCode(
+      () => client.listModels(Provider.OPENROUTER, 'completion', { privacy: 'private' as never }),
+      'invalid_request',
+    );
+    await expectCode(
+      () => client.listModels(Provider.OPENROUTER, 'completion', { timeout: Infinity }),
+      'invalid_request',
+    );
+    expect(mock.requests).toEqual([]);
+  });
+});
+
+describe('request validation before key lookup', () => {
+  const badTimeouts: unknown[] = [0, -1, Number.NaN, Infinity, '5', null];
+
+  it('rejects invalid complete arguments', async () => {
+    const { client, store, mock } = strictClient();
+    const call = (task: string, messages: unknown, options?: unknown) =>
+      client.complete(APP_SETTINGS, task, messages as never, options as never);
+    await expectCode(
+      () => client.complete({} as Settings, 'summary', SYNTHETIC_MESSAGES),
+      'invalid_settings',
+    );
+    await expectCode(() => call(' ', SYNTHETIC_MESSAGES), 'invalid_task');
+    await expectCode(() => call(42 as never, SYNTHETIC_MESSAGES), 'invalid_task');
+    await expectCode(() => call('missing', SYNTHETIC_MESSAGES), 'unknown_task');
+    for (const timeout of badTimeouts) {
+      await expectCode(() => call('summary', SYNTHETIC_MESSAGES, { timeout }), 'invalid_request');
+    }
+    for (const reasoningEffort of ['HIGH', 'extreme', 3, true]) {
+      await expectCode(
+        () => call('summary', SYNTHETIC_MESSAGES, { reasoningEffort }),
+        'invalid_request',
+      );
+    }
+    for (const maxOutputTokens of [0, -1, 1.5, true, '100', 2 ** 53]) {
+      await expectCode(
+        () => call('summary', SYNTHETIC_MESSAGES, { maxOutputTokens }),
+        'invalid_request',
+      );
+    }
+    const badMessages: unknown[] = [
+      [],
+      'hello',
+      null,
+      { 0: SYNTHETIC_MESSAGES[0], length: 1 },
+      [null],
+      [{ role: 'tool', content: 'x' }],
+      [{ role: 'user', content: 3 }],
+      [{ role: 'user' }],
+      [{ role: 'user', content: '\ud800' }],
+    ];
+    for (const messages of badMessages) {
+      await expectCode(
+        () => call('summary', messages),
+        'invalid_request',
+        JSON.stringify(messages),
+      );
+    }
+    await expectCode(() => call('summary', SYNTHETIC_MESSAGES, 5), 'invalid_request');
+    await expectCode(
+      () => call('summary', SYNTHETIC_MESSAGES, { signal: { aborted: 'no' } }),
+      'invalid_request',
+    );
+    await expectCode(
+      () => call('summary', SYNTHETIC_MESSAGES, { schema: { type: 'array' } }),
+      'invalid_schema',
+    );
+    await expectCode(() => call('summary', SYNTHETIC_MESSAGES, { schema: [] }), 'invalid_schema');
+    expect(store.actions).toEqual([]);
+    expect(mock.requests).toEqual([]);
+  });
+
+  it('accepts empty message content and checks the key last', async () => {
+    const client = appClient(new RecordingStore(), rejectingFetch());
+    await expectCode(
+      () => client.complete(APP_SETTINGS, 'summary', [{ role: 'user', content: '' }]),
+      'missing_key',
+    );
+  });
+
+  it('rejects invalid decide and choose arguments', async () => {
+    const { client, store, mock } = strictClient();
+    const decide = (params: unknown, task = 'labels') =>
+      client.decide(APP_SETTINGS, task, params as never);
+    await expectCode(
+      () => decide({ state: 's', questions: { a: 'b' } }, 'summary'),
+      'invalid_task',
+    );
+    for (const timeout of badTimeouts) {
+      await expectCode(
+        () => decide({ state: 's', questions: { a: 'b' }, timeout }),
+        'invalid_request',
+      );
+    }
+    const badQuestions: unknown[] = [
+      {},
+      new Map(),
+      [['a', 'b']],
+      { 'has space': 'x' },
+      { ['x'.repeat(65)]: 'x' },
+      { a: ' ' },
+      { a: 3 },
+      new Map([[1, 'x']]),
+      new (class Questions {
+        a = 'b';
+      })(),
+    ];
+    for (const questions of badQuestions) {
+      await expectCode(() => decide({ state: 's', questions }), 'invalid_request');
+    }
+    await expectCode(() => decide({ state: 3, questions: { a: 'b' } }), 'invalid_request');
+    await expectCode(() => decide(undefined), 'invalid_request');
+
+    const choose = (params: unknown) => client.choose(APP_SETTINGS, 'labels', params as never);
+    const options = { a: 'first', b: 'second' };
+    await expectCode(() => choose({ state: 's', instructions: ' ', options }), 'invalid_request');
+    for (const bad of [{ a: 'x' }, { a: 'x', ' ': 'y' }, { a: 'x', b: '' }, ['x', 'y'], null]) {
+      await expectCode(
+        () => choose({ state: 's', instructions: 'i', options: bad }),
+        'invalid_request',
+      );
+    }
+    expect(store.actions).toEqual([]);
+    expect(mock.requests).toEqual([]);
+  });
+
+  it('rejects invalid embed and rerank arguments', async () => {
+    const { client, store, mock } = strictClient();
+    const embed = (texts: unknown, options?: unknown, task = 'labels') =>
+      client.embed(APP_SETTINGS, task, texts as never, options as never);
+    await expectCode(() => embed(['x'], undefined, 'summary'), 'invalid_task');
+    for (const texts of [[], [''], 'text', [3], ['\udc00']]) {
+      await expectCode(() => embed(texts), 'invalid_request');
+    }
+    for (const dimensions of [0, 65537, 1.5, '2']) {
+      await expectCode(() => embed(['x'], { dimensions }), 'invalid_request');
+    }
+    await expectCode(() => embed(['x'], { inputType: ' ' }), 'invalid_request');
+
+    const rerank = (params: unknown) => client.rerank(APP_SETTINGS, 'labels', params as never);
+    await expectCode(() => rerank({ query: ' ', documents: ['d'] }), 'invalid_request');
+    await expectCode(() => rerank({ query: 'q', documents: [] }), 'invalid_request');
+    await expectCode(() => rerank({ query: 'q', documents: ['d'], topN: 0 }), 'invalid_request');
+    await expectCode(() => rerank({ query: 'q', documents: ['d'], topN: true }), 'invalid_request');
+    expect(store.actions).toEqual([]);
+    expect(mock.requests).toEqual([]);
+  });
+
+  it('rejects invalid batch submissions', async () => {
+    const { client, store, mock } = strictClient();
+    const messages = [{ role: 'user' as const, content: 'Synthetic prompt' }];
+    const submit = (requests: unknown, options?: unknown, task = 'labels') =>
+      client.submitBatch(APP_SETTINGS, task, requests as never, options as never);
+    await expectCode(() => submit(BATCH_ITEMS, undefined, ' '), 'invalid_task');
+    await expectCode(() => submit(BATCH_ITEMS, undefined, 'unknown'), 'unknown_task');
+    const badRequests: unknown[] = [
+      [],
+      [{ id: ' ', messages }],
+      [{ id: '\u001c\u001f', messages }],
+      [
+        { id: 'a', messages },
+        { id: 'a', messages },
+      ],
+      [
+        { id: '__proto__', messages },
+        { id: '__proto__', messages },
+      ],
+      [{ id: 'a', messages: [] }],
+      [{ id: 'a', messages, maxOutputTokens: 0 }],
+      [{ id: 'a', messages, reasoningEffort: 'HIGH' }],
+      [null],
+    ];
+    for (const requests of badRequests) {
+      await expectCode(() => submit(requests), 'invalid_request', JSON.stringify(requests));
+    }
+    await expectCode(() => submit(BATCH_ITEMS, { maxOutputTokens: 0 }), 'invalid_request');
+    await expectCode(() => submit(BATCH_ITEMS, { schema: { type: 'array' } }), 'invalid_schema');
+    for (const timeout of badTimeouts) {
+      await expectCode(() => submit(BATCH_ITEMS, { timeout }), 'invalid_request');
+    }
+    expect(store.actions).toEqual([]);
+    expect(mock.requests).toEqual([]);
+  });
+
+  it('rejects zdr batches before validating items or reading the key', async () => {
+    const task = new Task('labels', { openrouter: PINNED_MODEL }, 'zdr');
+    for (const failing of [false, true]) {
+      const store = new RecordingStore(SYNTHETIC_KEY, failing);
+      const client = new Client([task], { keyStore: store, fetch: rejectingFetch().fetch });
+      await expectCode(() => client.submitBatch(APP_SETTINGS, 'labels', []), 'privacy_unavailable');
+      await expectCode(
+        () =>
+          client.submitBatch(APP_SETTINGS, 'labels', BATCH_ITEMS, { schema: { type: 'array' } }),
+        'privacy_unavailable',
+      );
+      expect(store.actions).toEqual([]);
+    }
+  });
+
+  it('rejects unsafe batch ids and options for every batch method', async () => {
+    const unsafe = [
+      '',
+      ' ',
+      '\u001c\u3000',
+      'a/b',
+      '../key',
+      '.',
+      '..',
+      'a/\u0301',
+      '/',
+      '\ud800',
+      7,
+    ];
+    const { client, store, mock } = strictClient();
+    const methods = [
+      (id: unknown, options?: unknown) =>
+        client.batchStatus(APP_SETTINGS, id as string, options as never),
+      (id: unknown, options?: unknown) =>
+        client.batchResults(APP_SETTINGS, id as string, options as never),
+      (id: unknown, options?: unknown) =>
+        client.cancelBatch(APP_SETTINGS, id as string, options as never),
+      (id: unknown, options?: unknown) =>
+        client.deleteBatch(APP_SETTINGS, id as string, options as never),
+    ];
+    for (const method of methods) {
+      for (const id of unsafe) await expectCode(() => method(id), 'invalid_request', String(id));
+      for (const timeout of badTimeouts) {
+        await expectCode(() => method(BATCH_ID, { timeout }), 'invalid_request');
+      }
+    }
+    const results = (options: unknown) =>
+      client.batchResults(APP_SETTINGS, BATCH_ID, options as never);
+    for (const options of [
+      { cursor: ' ' },
+      { cursor: '' },
+      { limit: 0 },
+      { limit: 1001 },
+      { limit: -1 },
+    ]) {
+      await expectCode(() => results(options), 'invalid_request', JSON.stringify(options));
+    }
+    await expectCode(() => results({ schema: { type: 'array' } }), 'invalid_schema');
+    await expectCode(
+      () => client.batchResults(APP_SETTINGS, 'a/b', { schema: { type: 'array' } }),
+      'invalid_request',
+    );
+    expect(store.actions).toEqual([]);
+    expect(mock.requests).toEqual([]);
+    const missing = appClient(new RecordingStore(), rejectingFetch());
+    await expectCode(() => missing.batchStatus(APP_SETTINGS, BATCH_ID), 'missing_key');
+  });
+});
+
+describe('requests', () => {
+  it('uses an async key store and sends ordered batch payloads', async () => {
+    const mock = respondWith(batchJobBody());
+    const store: KeyStore = { getKey: async () => 'async-key', setKey: async () => undefined };
+    const client = new Client(standardTasks(), { keyStore: store, fetch: mock.fetch });
+    const job = await client.submitBatch(APP_SETTINGS, 'labels', BATCH_ITEMS, {
+      reasoningEffort: 'low',
+      maxOutputTokens: 64,
+    });
+    expect(job.status).toBe('pending');
+    const request = mock.requests[0];
+    expect(request?.url).toBe(BATCHES_URL);
+    expect(request?.headers['Authorization']).toBe('Bearer async-key');
+    expect(request?.body?.startsWith('{"endpoint":"/v1/chat/completions","model":')).toBe(true);
+    const payload = sentPayload(request) as { requests: { body: Record<string, unknown> }[] };
+    expect(payload.requests.map((entry) => entry.body['reasoning'])).toEqual([
+      { effort: 'low' },
+      { effort: 'high' },
+    ]);
+    expect(payload.requests.map((entry) => entry.body['max_tokens'])).toEqual([64, 128]);
+  });
+
+  it('percent-encodes batch ids', async () => {
+    const cases = [
+      ['a?b', 'a%3Fb'],
+      ['c#d', 'c%23d'],
+      ['e%2Ff', 'e%252Ff'],
+      ['sp ace', 'sp%20ace'],
+      ['...', '...'],
+      ['caf\u00e9', 'caf%C3%A9'],
+    ];
+    for (const [id, encoded] of cases) {
+      const mock = respondWith(batchJobBody('in_progress'));
+      await envClient(mock).batchStatus(ENV_SETTINGS, id ?? '');
+      expect(mock.requests[0]?.url).toBe(`${BATCHES_URL}/${encoded ?? ''}`);
+    }
+  });
+
+  it('keeps prototype-named keys, tasks and ids as data', async () => {
+    const tasks = [
+      new Task('__proto__', { openrouter: PINNED_MODEL }),
+      new Task('constructor', ModelLevel.SMALL),
+    ];
+    const answers = jsonObject(
+      ['__proto__', 'constructor', 'toString'].map((name) => [
+        name,
+        jsonObject([
+          ['type', 'noul'],
+          ['noul', { kind: 'number', lexeme: '0.5', isInteger: false, value: 0.5 }],
+        ]),
+      ]),
+    );
+    const mock = respondWith(
+      jsonResponse(
+        jsonObject([
+          ['model', 'example/model'],
+          ['answers', answers],
+        ]),
+      ),
+    );
+    const client = new Client(tasks, {
+      environment: { [ENV_NAME]: SYNTHETIC_KEY },
+      fetch: mock.fetch,
+    });
+    const questions: Record<string, string> = {};
+    for (const name of ['__proto__', 'constructor', 'toString']) {
+      Object.defineProperty(questions, name, { value: `Is it ${name}?`, enumerable: true });
+    }
+    const decision = await client.decide(ENV_SETTINGS, '__proto__', { state: 's', questions });
+    expect([...decision.answers.keys()]).toEqual(['__proto__', 'constructor', 'toString']);
+    expect(sentKeys(mock.requests[0]?.body, 'questions')).toEqual([
+      '__proto__',
+      'constructor',
+      'toString',
+    ]);
+    await expectCode(
+      () => client.complete(ENV_SETTINGS, 'toString', SYNTHETIC_MESSAGES),
+      'unknown_task',
+    );
+    const batch = respondWith(batchJobBody());
+    await envClient(batch).submitBatch(ENV_SETTINGS, 'labels', [
+      { id: '__proto__', messages: SYNTHETIC_MESSAGES },
+      { id: 'constructor', messages: SYNTHETIC_MESSAGES },
+    ]);
+    const ids = (sentPayload(batch.requests[0]) as { requests: { custom_id: string }[] }).requests;
+    expect(ids.map((entry) => entry.custom_id)).toEqual(['__proto__', 'constructor']);
+  });
+
+  it('keeps Map option order for choose, including numeric names', async () => {
+    const names = ['10', '2', '__proto__', 'b'];
+    const probabilities = jsonObject(
+      names.map((name, index) => [
+        name,
+        {
+          kind: 'number',
+          lexeme: index === 0 ? '1' : '0',
+          isInteger: true,
+          value: index === 0 ? 1 : 0,
+        },
+      ]),
+    );
+    const mock = respondWith(
+      jsonResponse(
+        jsonObject([
+          ['model', 'example/model'],
+          [
+            'answers',
+            jsonObject([
+              [
+                'choice',
+                jsonObject([
+                  ['type', 'choice'],
+                  ['choice', '10'],
+                  ['probabilities', probabilities],
+                ]),
+              ],
+            ]),
+          ],
+        ]),
+      ),
+    );
+    const options = new Map(names.map((name) => [name, `Option ${name}`]));
+    const choice = await envClient(mock).choose(ENV_SETTINGS, 'labels', {
+      state: '',
+      instructions: 'Pick one',
+      options,
+    });
+    expect(choice.winner).toBe('10');
+    expect([...choice.probabilities.keys()]).toEqual(names);
+    expect('set' in choice.probabilities).toBe(false);
+    expect(sentKeys(mock.requests[0]?.body, 'questions', 'choice', 'criteria')).toEqual(names);
+  });
+});
+
+describe('abort signals', () => {
+  it('rethrows a pre-aborted reason without reading the key', async () => {
+    const store = new RecordingStore(SYNTHETIC_KEY);
+    const mock = rejectingFetch();
+    const client = new Client(standardTasks(), { keyStore: store, fetch: mock.fetch });
+    const controller = new AbortController();
+    const reason = new Error('caller stopped');
+    controller.abort(reason);
+    const signal = controller.signal;
+    expect(
+      await captureError(() =>
+        client.complete(APP_SETTINGS, 'summary', SYNTHETIC_MESSAGES, { signal }),
+      ),
+    ).toBe(reason);
+    expect(await captureError(() => client.keyStatus(APP_SETTINGS, { signal }))).toBe(reason);
+    expect(await captureError(() => client.batchStatus(APP_SETTINGS, BATCH_ID, { signal }))).toBe(
+      reason,
+    );
+    expect(store.actions).toEqual([]);
+    expect(mock.requests).toEqual([]);
+  });
+
+  it('rethrows a mid-flight abort reason', async () => {
+    const controller = new AbortController();
+    const reason = new Error('caller stopped');
+    const mock = mockFetch(() => {
+      setTimeout(() => controller.abort(reason), 0);
+      return {
+        status: 200,
+        headers: { get: () => null },
+        body: { getReader: () => ({ read: () => new Promise(() => undefined) }) },
+        arrayBuffer: () => new Promise(() => undefined),
+      };
+    });
+    const error = await captureError(() =>
+      envClient(mock).complete(ENV_SETTINGS, 'summary', SYNTHETIC_MESSAGES, {
+        signal: controller.signal,
+      }),
+    );
+    expect(error).toBe(reason);
+  });
+});
+
+describe('url base', () => {
+  it('targets the OpenRouter API', async () => {
+    const mock = respondWith(keyResponse());
+    await envClient(mock).keyStatus(ENV_SETTINGS);
+    expect(mock.requests[0]?.url).toBe(`${API}/v1/key`);
+  });
+});
+
+describe('schema preparation', () => {
+  it('prepares the schema before reading the key', async () => {
+    const store = new RecordingStore(SYNTHETIC_KEY);
+    const client = new Client(standardTasks(), { keyStore: store, fetch: rejectingFetch().fetch });
+    await expectCode(
+      () =>
+        client.complete(APP_SETTINGS, 'labels', SYNTHETIC_MESSAGES, { schema: { type: 'string' } }),
+      'invalid_schema',
+    );
+    expect(store.actions).toEqual([]);
+  });
+});
+
+// Resets the module registry, so it runs last.
+describe('schema loading', () => {
+  it('imports the schema validator only when a schema is given', async () => {
+    vi.resetModules();
+    let loaded = 0;
+    vi.doMock('../src/internal/schema/index.js', async (importOriginal) => {
+      loaded += 1;
+      return importOriginal();
+    });
+    try {
+      const fresh = await import('../src/index.js');
+      const settings = new fresh.Settings(Provider.OPENROUTER, CredentialSource.ENVIRONMENT);
+      const tasks = [new fresh.Task('labels', { openrouter: PINNED_MODEL })];
+      const answer = (text: string) => {
+        const mock = respondWith(jsonResponse(chatBody(text)));
+        return new fresh.Client(tasks, {
+          environment: { [ENV_NAME]: SYNTHETIC_KEY },
+          fetch: mock.fetch,
+        });
+      };
+      const plain = await answer('Synthetic answer').complete(
+        settings,
+        'labels',
+        SYNTHETIC_MESSAGES,
+      );
+      expect(plain.parsed).toBeNull();
+      expect(loaded).toBe(0);
+      const structured = await answer('{"labels":[]}').complete(
+        settings,
+        'labels',
+        SYNTHETIC_MESSAGES,
+        {
+          schema: structuredSchema(),
+        },
+      );
+      expect(structured.parsed).toEqual({ labels: [] });
+      expect(loaded).toBe(1);
+    } finally {
+      vi.doUnmock('../src/internal/schema/index.js');
+      vi.resetModules();
+    }
+  });
+});
