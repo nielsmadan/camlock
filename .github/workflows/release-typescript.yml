@@ -68,13 +68,13 @@ jobs:
           ref: ${{ steps.identity.outputs.release-commit }}
           path: release-source
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: '22.14.0'
           package-manager-cache: false
       - name: Record the minimum Node runtime
         run: echo "CAMLOCK_PACKAGE_NODE_FLOOR=$(command -v node)" >> "$GITHUB_ENV"
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "24"
           package-manager-cache: false
@@ -89,7 +89,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           version: "0.13.9"
           enable-cache: false
@@ -152,7 +152,7 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "24"
           package-manager-cache: false
