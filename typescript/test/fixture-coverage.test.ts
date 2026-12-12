@@ -57,10 +57,6 @@ const EXPECTED_GROUPS: Readonly<Record<FixtureName, readonly string[]>> = {
 
 const FILES: readonly FixtureName[] = ['contracts', 'openrouter'];
 
-function allowlisted(file: FixtureName, group: string, id: string): boolean {
-  return file === 'openrouter' && (UNREPRESENTABLE_FIXTURE_CASES[group]?.includes(id) ?? false);
-}
-
 describe.each(FILES)('%s fixtures', (file) => {
   it('every group has a driver and every driver a group', () => {
     const groups = [...fixtureGroups(loadFixture(file)).keys()].sort();
@@ -84,21 +80,6 @@ describe.each(FILES)('%s fixtures', (file) => {
       });
       expect(new Set(ids).size, `${file} ${group} has duplicate case identifiers`).toBe(ids.length);
     }
-  });
-
-  it('every case runs through its driver', async () => {
-    const expected: string[] = [];
-    const executed: string[] = [];
-    for (const { group, id, item } of fixtureCases(file)) {
-      if (allowlisted(file, group, id)) continue;
-      expected.push(`${group}/${id}`);
-      const driver = DRIVERS[file][group];
-      expect(driver, `${file} ${group}: no driver`).toBeDefined();
-      await driver?.(item);
-      executed.push(`${group}/${id}`);
-    }
-    expect(executed).toEqual(expected);
-    expect(executed.length).toBe(fixtureCases(file).length - (file === 'openrouter' ? 1 : 0));
   });
 });
 

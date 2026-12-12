@@ -245,6 +245,11 @@ export async function runProbe(): Promise<number> {
   expect(client.canSaveKeys, 'canSaveKeys');
   expect((await client.status(settings)).keyAvailable, 'status');
   expect((await client.status(null)).settings === null, 'status without settings');
+  const noSettings = await client.status(undefined);
+  expect(
+    noSettings.settings === null && !noSettings.keyAvailable,
+    'status with undefined settings',
+  );
 
   await client.testConnection(settings);
   expect((await client.keyStatus(settings)).remaining === 9, 'keyStatus');
@@ -310,7 +315,11 @@ export async function runProbe(): Promise<number> {
     limit: 100,
   });
   expect(page.results.length === 2 && !page.hasMore, 'batchResults');
-  expect(page.results[0]?.completion?.parsed !== null, 'batch structured result');
+  const batchLabel = record(record(page.results[0]?.completion?.parsed)['label']);
+  expect(
+    batchLabel['category'] === 'billing' && batchLabel['reason'] === 'Duplicate',
+    'batch structured result',
+  );
   expect(page.results[1]?.completion === null && page.results[1].error !== null, 'batch error');
   expect((await client.cancelBatch(settings, job.id)).status === 'cancelling', 'cancelBatch');
   await client.deleteBatch(settings, job.id);

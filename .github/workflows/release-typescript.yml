@@ -32,8 +32,10 @@ jobs:
 
       - uses: nielsmadan/curtaincall@v2.4.0
 
-      - name: Validate annotated tag and ancestry
+      - name: Validate the signed release tag and ancestry
         id: identity
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
             if [ "$GITHUB_REF" != "refs/heads/main" ]; then
@@ -44,6 +46,13 @@ jobs:
           else
             RELEASE_COMMIT=$(curtains ci validate-tag --config typescript/scripts/release.json \
               "$RELEASE_TAG" "$GITHUB_SHA")
+          fi
+          TAG_OBJECT=$(git rev-parse "refs/tags/$RELEASE_TAG")
+          VERIFIED=$(gh api --method GET "repos/$GITHUB_REPOSITORY/git/tags/$TAG_OBJECT" \
+            --jq '.verification.verified')
+          if [ "$VERIFIED" != true ]; then
+            echo "$RELEASE_TAG must have a verified signature" >&2
+            exit 1
           fi
           echo "release-commit=$RELEASE_COMMIT" >> "$GITHUB_OUTPUT"
           case "${RELEASE_TAG#typescript-v}" in
@@ -61,8 +70,20 @@ jobs:
 
       - uses: actions/setup-node@v7.1.0
         with:
+          node-version: '22.14.0'
+          package-manager-cache: false
+      - name: Record the minimum Node runtime
+        run: echo "CAMLOCK_PACKAGE_NODE_FLOOR=$(command -v node)" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v7.1.0
+        with:
           node-version: "24"
           package-manager-cache: false
+      - uses: oven-sh/setup-bun@v2.2.0
+        with:
+          bun-version: '1.4.5'
+      - uses: denoland/setup-deno@v2.0.5
+        with:
+          deno-version: '2.9.8'
 
       - uses: actions/setup-python@v7.1.0
         with:
@@ -101,6 +122,8 @@ jobs:
 
       - name: Check the exact tarball
         working-directory: release-source
+        env:
+          CAMLOCK_REQUIRE_PACKAGE_RUNTIMES: "1"
         run: |
           set -- .cache/typescript/pack/*.tgz
           test "$#" -eq 1
@@ -140,11 +163,24 @@ jobs:
           path: release-bundle
 
       - name: Publish the checked tarball to npm
+        shell: bash
+        env:
+          RELEASE_COMMIT: ${{ needs.verify.outputs.release-commit }}
         run: |
           set -- release-bundle/dist/*.tgz
           test "$#" -eq 1
           TARBALL=$1
+          test -f "$TARBALL"
           VERSION=${RELEASE_TAG#typescript-v}
+          REGISTRY=https://registry.npmjs.org
+          tar -xOf "$TARBALL" package/package.json | node -e '
+            const manifest = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+            if (manifest.name !== "camlock" || manifest.version !== process.argv[1] ||
+                Object.hasOwn(manifest, "publishConfig")) {
+              console.error("The release tarball has unexpected publishing metadata");
+              process.exit(1);
+            }
+          ' "$VERSION"
           NPM_VERSION=$(npm --version)
           echo "npm $NPM_VERSION"
           node -e '
@@ -154,10 +190,29 @@ jobs:
               process.exit(1);
             }
           ' "$NPM_VERSION"
-          if out=$(npm view "camlock@$VERSION" version 2>&1); then
+          if out=$(npm view --json --registry "$REGISTRY" --loglevel error "camlock@$VERSION" dist.integrity); then
+            PUBLISHED_INTEGRITY=$(node -p 'JSON.parse(process.argv[1])' "$out")
+            INTEGRITY=$(node -e '
+              const { createHash } = require("node:crypto");
+              const { readFileSync } = require("node:fs");
+              console.log("sha512-" + createHash("sha512").update(readFileSync(process.argv[1])).digest("base64"));
+            ' "$TARBALL")
+            if [ "$PUBLISHED_INTEGRITY" != "$INTEGRITY" ]; then
+              echo "camlock@$VERSION already exists with different tarball bytes" >&2
+              exit 1
+            fi
             echo "camlock@$VERSION is already on npm; skipping publish"
-          elif printf '%s' "$out" | grep -q E404; then
-            npm publish --access public "$TARBALL"
+          elif node -e '
+            try {
+              if (JSON.parse(process.argv[1]).error?.code === "E404") process.exit(0);
+            } catch {}
+            process.exit(1);
+          ' "$out"; then
+            if [ "$GITHUB_SHA" != "$RELEASE_COMMIT" ]; then
+              echo "Rerun the original release tag workflow to preserve npm provenance" >&2
+              exit 1
+            fi
+            npm publish --registry "$REGISTRY" --access public --ignore-scripts "$TARBALL"
           else
             printf '%s\n' "$out" >&2
             exit 1

@@ -49,10 +49,11 @@ export const MIN_FRAMES = 256_000;
 export const MAX_FRAMES = 1 << 20;
 export const MIN_UNDO = 1 << 18;
 export const MAX_UNDO = 1 << 22;
-const INITIAL_CAPACITY = 1024;
+const EMPTY_INT_BUFFER = new Int32Array(0);
+const EMPTY_FLOAT_BUFFER = new Float64Array(0);
 
 function grown(array: Int32Array<ArrayBuffer>): Int32Array<ArrayBuffer> {
-  const next = new Int32Array(array.length * 2);
+  const next = new Int32Array(Math.max(8, array.length * 2));
   next.set(array);
   return next;
 }
@@ -86,15 +87,15 @@ class RegexMachine {
   readonly #initialRegisters: readonly number[];
   readonly #registers: number[];
   readonly #stamps: number[];
-  #undoRegister = new Int32Array(INITIAL_CAPACITY);
-  #undoValue = new Int32Array(INITIAL_CAPACITY);
+  #undoRegister = EMPTY_INT_BUFFER;
+  #undoValue = EMPTY_INT_BUFFER;
   #undoTop = 0;
-  #frameKind = new Int32Array(INITIAL_CAPACITY);
-  #framePc = new Int32Array(INITIAL_CAPACITY);
-  #framePos = new Int32Array(INITIAL_CAPACITY);
-  #frameAux = new Int32Array(INITIAL_CAPACITY);
-  #frameUndo = new Int32Array(INITIAL_CAPACITY);
-  #frameGeneration = new Float64Array(INITIAL_CAPACITY);
+  #frameKind = EMPTY_INT_BUFFER;
+  #framePc = EMPTY_INT_BUFFER;
+  #framePos = EMPTY_INT_BUFFER;
+  #frameAux = EMPTY_INT_BUFFER;
+  #frameUndo = EMPTY_INT_BUFFER;
+  #frameGeneration = EMPTY_FLOAT_BUFFER;
   #frameTop = 0;
   readonly #barriers: number[] = [];
   #generation = 0;
@@ -382,7 +383,7 @@ class RegexMachine {
       this.#framePos = grown(this.#framePos);
       this.#frameAux = grown(this.#frameAux);
       this.#frameUndo = grown(this.#frameUndo);
-      const generations = new Float64Array(this.#frameGeneration.length * 2);
+      const generations = new Float64Array(this.#framePc.length);
       generations.set(this.#frameGeneration);
       this.#frameGeneration = generations;
     }

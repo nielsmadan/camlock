@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { JSONObject } from '../src/contracts.js';
 import { CamlockError, ErrorCode } from '../src/errors.js';
+import { serializeStrictJson } from '../src/internal/json.js';
 import {
   BatchSchemaValidator,
   prepareSchema,
@@ -87,7 +88,7 @@ describe('prepareSchema', () => {
     const prepared = prepareSchema(schema);
     schema.type = 'array';
     expect(Object.isFrozen(prepared)).toBe(true);
-    expect(prepared.wireJson).toBe(
+    expect(serializeStrictJson(prepared.wire)).toBe(
       '{"type":"object","properties":{"2":{},"10":{},"b":{"type":"number","maximum":0.5}}}',
     );
     expect(prepared.usesRegex).toBe(false);
@@ -99,7 +100,7 @@ describe('prepareSchema', () => {
       ['type', 'object'],
       ['properties', new Map([['b', { type: 'string' }]])],
     ]);
-    expect(prepareSchema(schema).wireJson).toBe(
+    expect(serializeStrictJson(prepareSchema(schema).wire)).toBe(
       '{"type":"object","properties":{"b":{"type":"string"}}}',
     );
   });
@@ -129,6 +130,49 @@ describe('prepareSchema', () => {
       prepareSchema({ type: 'object', patternProperties: { '^x': { type: 'string' } } }).usesRegex,
     ).toBe(true);
     expect(prepareSchema({ type: 'object', patternProperties: {} }).usesRegex).toBe(false);
+  });
+
+  it('resolves a relative resource and its anchor exactly once', () => {
+    const schema = {
+      $id: 'schemas/root.json',
+      type: 'object',
+      $defs: { name: { $id: 'nested/name.json', $dynamicAnchor: 'name', type: 'string' } },
+      properties: { name: { $ref: 'nested/name.json#name' } },
+    };
+    expect(validateStructuredOutput('{"name":"Camlock"}', prepareSchema(schema), 200)).toEqual({
+      name: 'Camlock',
+    });
+  });
+
+  it('keeps static references fixed and resolves dynamic overrides in their own resource', () => {
+    const schema = {
+      $id: 'https://example.com/outer.json',
+      type: 'object',
+      $defs: {
+        value: { $dynamicAnchor: 'value', $ref: '#/$defs/integer' },
+        integer: { type: 'integer' },
+        inner: {
+          $id: 'inner.json',
+          type: 'object',
+          $defs: { value: { $dynamicAnchor: 'value', type: 'string' } },
+          properties: { label: { $ref: '#value' }, ordinal: { $dynamicRef: '#value' } },
+        },
+      },
+      properties: { inner: { $ref: 'inner.json' } },
+    };
+    expect(
+      validateStructuredOutput(
+        '{"inner":{"label":"first","ordinal":1}}',
+        prepareSchema(schema),
+        200,
+      ),
+    ).toEqual({ inner: { label: 'first', ordinal: 1 } });
+  });
+
+  it('rejects a padded JSON Pointer array index', () => {
+    expect(prepareError({ type: 'object', allOf: [true], $ref: '#/allOf/00' })).toBe(
+      ErrorCode.INVALID_SCHEMA,
+    );
   });
 
   it('rejects invalid regexes, remote references and other dialects offline', () => {
@@ -162,7 +206,7 @@ describe('prepareSchema', () => {
 describe('stack overflow mapping', () => {
   const huge: ValidationLimits = { ...STANDARD_LIMITS, maxDepth: 1_000_000 };
 
-  it('maps a RangeError during preparation to invalid_schema', () => {
+  it('rejects a caller schema past the JSON snapshot depth limit', () => {
     let schema: Record<string, unknown> = { type: 'string' };
     for (let depth = 0; depth < 20_000; depth += 1) schema = { not: schema };
     const error = failure(() => prepareSchema({ type: 'object', properties: { v: schema } }, huge));
@@ -182,6 +226,18 @@ describe('stack overflow mapping', () => {
       validateStructuredOutput(nested(900), prepared, 200, undefined, huge),
     );
     expect(error.code).toBe(ErrorCode.INVALID_SCHEMA);
+  });
+});
+
+it('bounds evaluation work for a non-regex schema', () => {
+  const prepared = prepareSchema({ type: 'object', properties: { values: { items: true } } });
+  const limits = { ...STANDARD_LIMITS, maxSteps: 25 };
+  const text = JSON.stringify({ values: Array.from({ length: 60 }, (_, index) => index) });
+  expect(
+    failure(() => validateStructuredOutput(text, prepared, 200, undefined, limits)),
+  ).toMatchObject({
+    code: ErrorCode.TIMEOUT,
+    statusCode: 200,
   });
 });
 
@@ -247,7 +303,16 @@ describe('validateStructuredOutput', () => {
 
   it('rejects malformed structured output with the status code', () => {
     const prepared = prepareSchema({ type: 'object' });
-    for (const text of ['\ufeff{}', '[]', '{"a":1,"a":2}', '{"a":NaN}', '{"a":1e-400}', '{']) {
+    const tooLarge = `{"a":1${'0'.repeat(310)}}`;
+    for (const text of [
+      '\ufeff{}',
+      '[]',
+      '{"a":1,"a":2}',
+      '{"a":NaN}',
+      '{"a":1e-400}',
+      '{',
+      tooLarge,
+    ]) {
       const error = failure(() => validateStructuredOutput(text, prepared, 201));
       expect(error.code).toBe(ErrorCode.INVALID_STRUCTURED_OUTPUT);
       expect(error.statusCode).toBe(201);
@@ -273,6 +338,9 @@ describe('validateStructuredOutput', () => {
       ErrorCode.INVALID_STRUCTURED_OUTPUT,
     );
     expect(outcome(schema, '{"v":[[[[[[[[1]]]]]]],[[[[[[[[2]]]]]]]]]}')).toBe('valid');
+    expect(outcome(schema, '{"v":[{"a":true,"b":[1]},{"b":[1.0],"a":true}]}')).toBe(
+      ErrorCode.INVALID_STRUCTURED_OUTPUT,
+    );
   });
 
   it('maps instance-dependent recursion to invalid_schema', () => {
@@ -340,13 +408,14 @@ describe('BatchSchemaValidator', () => {
     expect(invalid.code).toBe(ErrorCode.INVALID_STRUCTURED_OUTPUT);
   });
 
-  it('fails the page when a clipped item exhausts the page budget', async () => {
+  it('isolates an item that reaches its work limit before the page deadline', async () => {
     const clock = frozenClock();
     const validator = batch(prepareSchema(catastrophic, clock.limits), 1, clock.limits);
     const error = await asyncFailure(() => validator.validate(slowText, 200));
     expect(error.code).toBe(ErrorCode.TIMEOUT);
-    expect(validator.budgetExhausted).toBe(true);
-    expect(failure(() => validator.checkBudget(200)).code).toBe(ErrorCode.TIMEOUT);
+    expect(validator.budgetExhausted).toBe(false);
+    validator.checkBudget(200);
+    await expect(validator.validate('{"v":"aa"}', 200)).resolves.toEqual({ v: 'aa' });
   });
 
   it('fails every later item once the page deadline passes', async () => {
@@ -369,11 +438,14 @@ describe('BatchSchemaValidator', () => {
     expect(batch(prepared, Infinity, clock.limits).budgetExhausted).toBe(false);
   });
 
-  it('validates schemas without regexes regardless of the page deadline', async () => {
+  it('applies the page deadline to schemas without regexes', async () => {
     const clock = frozenClock();
     const validator = batch(prepareSchema(closed, clock.limits), 0, clock.limits);
     expect(validator.budgetExhausted).toBe(true);
-    await expect(validator.validate('{"a":"x"}', 200)).resolves.toEqual({ a: 'x' });
+    await expect(validator.validate('{"a":"x"}', 200)).rejects.toMatchObject({
+      code: ErrorCode.TIMEOUT,
+      statusCode: 200,
+    });
   });
 
   it('respects an AbortSignal before and during the yield', async () => {

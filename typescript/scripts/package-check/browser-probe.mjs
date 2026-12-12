@@ -1,8 +1,8 @@
 import { runProbe, runProcesslessProbe } from './probe.js';
 
 globalThis.probeResult = runProbe()
-  .then(async (count) => {
+  .then(async () => {
     await runProcesslessProbe();
-    return { ok: true, count };
+    return { ok: true };
   })
   .catch((error) => ({ ok: false, message: String(error) }));

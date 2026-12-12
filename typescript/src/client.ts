@@ -1,5 +1,4 @@
 import {
-  buildTaskRegistry,
   CredentialSource,
   Privacy,
   Provider,
@@ -7,6 +6,7 @@ import {
   ReasoningEffort,
   RequestKind,
   Settings,
+  Task,
   type AbortSignalLike,
   type BatchJob,
   type BatchRequest,
@@ -23,11 +23,12 @@ import {
   type Message,
   type ModelInfo,
   type Ranking,
-  type Task,
 } from './contracts.js';
 import { CamlockError, ErrorCode } from './errors.js';
 import { readProcessEnv } from './internal/env.js';
+import { snapshotCallerJsonValue, type StrictJsonValue } from './internal/json.js';
 import { OpenRouter, validateBatchPrivacy, type BatchItem } from './internal/openrouter.js';
+import { isPlainRecord } from './internal/record.js';
 import type { PreparedSchema } from './internal/schema/index.js';
 import { hasLoneSurrogate, isAsciiPrintableNoSpace, isBlank } from './internal/text.js';
 
@@ -53,7 +54,7 @@ export interface KeyOptions extends SignalOptions {
 }
 
 export interface ListModelsOptions extends TimeoutOptions {
-  readonly privacy?: Privacy | undefined;
+  readonly privacy?: Exclude<Privacy, typeof Privacy.NO_TRAINING> | undefined;
 }
 
 export interface CompleteOptions extends TimeoutOptions {
@@ -115,6 +116,28 @@ function optionalFields(options: unknown): Fields {
   return typeof options === 'object' && options !== null ? (options as Fields) : {};
 }
 
+function field(options: Fields, key: string): unknown {
+  try {
+    return options[key];
+  } catch {
+    throw invalidRequest();
+  }
+}
+
+function buildTaskRegistry(tasks: Iterable<Task>): Map<string, Task> {
+  const registry = new Map<string, Task>();
+  if (tasks === null || tasks === undefined || typeof tasks[Symbol.iterator] !== 'function') {
+    throw new CamlockError(ErrorCode.INVALID_TASK);
+  }
+  for (const task of tasks) {
+    if (!(task instanceof Task) || registry.has(task.name)) {
+      throw new CamlockError(ErrorCode.INVALID_TASK);
+    }
+    registry.set(task.name, task);
+  }
+  return registry;
+}
+
 function isMember<T extends string>(
   table: Readonly<Record<string, T>>,
   value: unknown,
@@ -128,6 +151,16 @@ function validateSettings(settings: unknown): asserts settings is Settings {
 
 function validateProvider(provider: unknown): asserts provider is Provider {
   if (provider !== Provider.OPENROUTER) throw invalidRequest();
+}
+
+function isKeyStore(value: unknown): value is KeyStore {
+  if (typeof value !== 'object' || value === null) return false;
+  const store = value as Partial<KeyStore>;
+  try {
+    return typeof store.getKey === 'function' && typeof store.setKey === 'function';
+  } catch {
+    return false;
+  }
 }
 
 function validateTimeout(value: unknown, fallback: number): number {
@@ -157,15 +190,23 @@ function throwIfAborted(signal: AbortSignalLike | undefined): void {
 function raceAbort<T>(work: T | Promise<T>, signal: AbortSignalLike | undefined): Promise<T> {
   const pending = Promise.resolve(work);
   if (signal === undefined) return pending;
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = (): void => reject(signal.reason);
-    if (signal.aborted) return onAbort();
+  let onAbort: (() => void) | undefined;
+  const result = new Promise<T>((resolve, reject) => {
+    void pending.then(resolve, reject);
+    if (signal.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    onAbort = () => reject(signal.reason);
     signal.addEventListener('abort', onAbort, { once: true });
-    pending.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+  return result.finally(() => {
+    if (onAbort !== undefined) signal.removeEventListener('abort', onAbort);
   });
 }
 
-function requireKey(key: unknown): string {
+function requireKey(key: unknown, signal?: AbortSignalLike): string {
+  throwIfAborted(signal);
   if (key === null || key === undefined || (typeof key === 'string' && isBlank(key))) {
     throw new CamlockError(ErrorCode.MISSING_KEY);
   }
@@ -216,7 +257,8 @@ function messageSnapshot(messages: unknown): readonly Message[] {
   return Object.freeze(
     arraySnapshot(messages).map((item) => {
       if (typeof item !== 'object' || item === null) throw invalidRequest();
-      const { role, content } = item as Fields;
+      const role = field(item as Fields, 'role');
+      const content = field(item as Fields, 'content');
       if (!MESSAGE_ROLES.has(role)) throw invalidRequest();
       return Object.freeze({ role: role as Message['role'], content: requireString(content) });
     }),
@@ -232,12 +274,6 @@ function textSnapshot(texts: unknown): readonly string[] {
   );
 }
 
-function isPlainRecord(value: unknown): value is Fields {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  const proto: unknown = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
 function isMapLike(value: unknown): value is ReadonlyMap<unknown, unknown> {
   if (typeof value !== 'object' || value === null) return false;
   const candidate = value as { entries?: unknown; get?: unknown; has?: unknown; size?: unknown };
@@ -250,15 +286,22 @@ function isMapLike(value: unknown): value is ReadonlyMap<unknown, unknown> {
 }
 
 function mappingSnapshot(value: unknown): Map<unknown, unknown> {
-  if (value instanceof Map) return new Map(value as Map<unknown, unknown>);
-  if (isMapLike(value)) return new Map(value.entries());
-  if (!isPlainRecord(value)) throw invalidRequest();
-  const snapshot = new Map<unknown, unknown>();
-  for (const key of Object.keys(value)) {
-    const descriptor = Object.getOwnPropertyDescriptor(value, key);
-    snapshot.set(key, descriptor?.value);
+  try {
+    if (value instanceof Map) return new Map(value as Map<unknown, unknown>);
+    if (isMapLike(value)) return new Map(value.entries());
+    if (isPlainRecord(value)) {
+      return new Map(
+        Object.keys(value).map((key) => {
+          const descriptor = Object.getOwnPropertyDescriptor(value, key);
+          const member: unknown = descriptor?.value;
+          return [key, member];
+        }),
+      );
+    }
+  } catch {
+    throw invalidRequest();
   }
-  return snapshot;
+  throw invalidRequest();
 }
 
 function decisionQuestions(questions: unknown): ReadonlyMap<string, string> {
@@ -297,28 +340,34 @@ function batchItems(
   return arraySnapshot(requests).map((request) => {
     if (typeof request !== 'object' || request === null) throw invalidRequest();
     const item = request as Fields;
-    const id = requireNonblank(item['id']);
+    const id = requireNonblank(field(item, 'id'));
     if (seen.has(id)) throw invalidRequest();
     seen.add(id);
-    const messages = messageSnapshot(item['messages']);
+    const messages = messageSnapshot(field(item, 'messages'));
     return Object.freeze({
       id,
       messages,
-      reasoningEffort: reasoningEffort(item['reasoningEffort']) ?? defaultEffort,
-      maxTokens: boundedInt(item['maxOutputTokens']) ?? defaultMaxTokens,
+      reasoningEffort: reasoningEffort(field(item, 'reasoningEffort')) ?? defaultEffort,
+      maxTokens: boundedInt(field(item, 'maxOutputTokens')) ?? defaultMaxTokens,
     });
   });
 }
 
 async function prepare(schema: unknown, openRouter: OpenRouter): Promise<PreparedSchema | null> {
   if (schema === undefined || schema === null) return null;
+  let snapshot: StrictJsonValue;
+  try {
+    snapshot = snapshotCallerJsonValue(schema);
+  } catch {
+    throw new CamlockError(ErrorCode.INVALID_SCHEMA);
+  }
   let load: typeof import('./internal/schema/index.js');
   try {
     load = await import('./internal/schema/index.js');
   } catch {
     throw new CamlockError(ErrorCode.VALIDATION_UNAVAILABLE);
   }
-  return load.prepareSchema(schema, openRouter.limits);
+  return load.prepareSchemaSnapshot(snapshot, openRouter.limits);
 }
 
 function lookupEnvironment(environment: EnvironmentLookup | null, name: string): unknown {
@@ -331,6 +380,15 @@ function lookupEnvironment(environment: EnvironmentLookup | null, name: string):
   }
 }
 
+function isEnvironmentLookup(value: unknown): value is EnvironmentLookup {
+  if (typeof value === 'function') return true;
+  try {
+    return Object.prototype.toString.call(value) === '[object Object]';
+  } catch {
+    return false;
+  }
+}
+
 export class Client {
   readonly #tasks: ReadonlyMap<string, Task>;
   readonly #keyStore: KeyStore | null;
@@ -340,23 +398,20 @@ export class Client {
   constructor(tasks: Iterable<Task> = [], options?: ClientOptions) {
     this.#tasks = buildTaskRegistry(tasks);
     const settings = fields(options);
-    const { keyStore, environment, fetch } = settings;
-    if (keyStore !== undefined && keyStore !== null && typeof keyStore !== 'object') {
+    const keyStore = field(settings, 'keyStore');
+    const environment = field(settings, 'environment');
+    const fetch = field(settings, 'fetch');
+    if (keyStore !== undefined && keyStore !== null && !isKeyStore(keyStore)) {
       throw invalidRequest();
     }
-    if (
-      environment !== undefined &&
-      environment !== null &&
-      typeof environment !== 'object' &&
-      typeof environment !== 'function'
-    ) {
+    if (environment !== undefined && environment !== null && !isEnvironmentLookup(environment)) {
       throw invalidRequest();
     }
     if (fetch !== undefined && fetch !== null && typeof fetch !== 'function') {
       throw invalidRequest();
     }
-    this.#keyStore = (keyStore as KeyStore | null | undefined) ?? null;
-    this.#environment = (environment as EnvironmentLookup | null | undefined) ?? null;
+    this.#keyStore = keyStore ?? null;
+    this.#environment = environment ?? null;
     this.#openRouter = new OpenRouter({ fetch: (fetch as FetchLike | null | undefined) ?? null });
   }
 
@@ -364,12 +419,15 @@ export class Client {
     return this.#keyStore !== null;
   }
 
-  async status(settings: Settings | null): Promise<ConnectionStatus> {
+  async status(settings?: Settings | null, options?: SignalOptions): Promise<ConnectionStatus> {
+    const signal = validateSignal(field(fields(options), 'signal'));
+    throwIfAborted(signal);
     if (settings === null || settings === undefined) {
       return Object.freeze({ settings: null, keyAvailable: false });
     }
     validateSettings(settings);
-    const key = await this.#selectedKey(settings);
+    const key = await this.#selectedKey(settings, signal);
+    throwIfAborted(signal);
     return Object.freeze({
       settings,
       keyAvailable: typeof key === 'string' && !isBlank(key),
@@ -379,20 +437,20 @@ export class Client {
   async testConnection(settings: Settings, options?: KeyOptions): Promise<void> {
     validateSettings(settings);
     const opts = fields(options);
-    const signal = validateSignal(opts['signal']);
-    const apiKey = opts['apiKey'];
+    const signal = validateSignal(field(opts, 'signal'));
+    const apiKey = field(opts, 'apiKey');
     const supplied = apiKey !== undefined && apiKey !== null;
     if (supplied && settings.credentialSource !== CredentialSource.APP_KEY) throw invalidRequest();
     throwIfAborted(signal);
-    const key = requireKey(supplied ? apiKey : await this.#selectedKey(settings, signal));
+    const key = requireKey(supplied ? apiKey : await this.#selectedKey(settings, signal), signal);
     await this.#openRouter.verifyKey(key, signal);
   }
 
   async keyStatus(settings: Settings, options?: SignalOptions): Promise<KeyStatus> {
     validateSettings(settings);
-    const signal = validateSignal(fields(options)['signal']);
+    const signal = validateSignal(field(fields(options), 'signal'));
     throwIfAborted(signal);
-    const key = requireKey(await this.#selectedKey(settings, signal));
+    const key = requireKey(await this.#selectedKey(settings, signal), signal);
     return this.#openRouter.keyStatus(key, signal);
   }
 
@@ -403,14 +461,14 @@ export class Client {
       return settings;
     }
     const opts = fields(options);
-    const signal = validateSignal(opts['signal']);
+    const signal = validateSignal(field(opts, 'signal'));
     const store = this.#requireStore();
-    const key = requireKey(opts['apiKey']);
+    const key = requireKey(field(opts, 'apiKey'));
     await this.#openRouter.verifyKey(key, signal);
+    throwIfAborted(signal);
     try {
-      await raceAbort(store.setKey(settings.provider, key), signal);
+      await store.setKey(settings.provider, key);
     } catch {
-      throwIfAborted(signal);
       throw new CamlockError(ErrorCode.STORE_UNAVAILABLE);
     }
     return settings;
@@ -420,9 +478,9 @@ export class Client {
     validateProvider(provider);
     const registered = this.#requireTask(task);
     const opts = fields(options);
-    const timeout = validateTimeout(opts['timeout'], 10);
-    const signal = validateSignal(opts['signal']);
-    const model = registered.resolveModel(provider);
+    const timeout = validateTimeout(field(opts, 'timeout'), 10);
+    const signal = validateSignal(field(opts, 'signal'));
+    const model = requireString(registered.resolveModel(provider));
     return this.#openRouter.modelInfo(model, timeout, registered.privacy, signal);
   }
 
@@ -434,13 +492,26 @@ export class Client {
     validateProvider(provider);
     if (!isMember(RequestKind, kind)) throw invalidRequest();
     const opts = fields(options);
-    const privacy = opts['privacy'] === undefined ? Privacy.STANDARD : opts['privacy'];
-    if (!isMember(Privacy, privacy)) throw invalidRequest();
-    const timeout = validateTimeout(opts['timeout'], 30);
-    const signal = validateSignal(opts['signal']);
+    const requestedPrivacy = field(opts, 'privacy');
+    const privacy = requestedPrivacy === undefined ? Privacy.STANDARD : requestedPrivacy;
+    if (privacy !== Privacy.STANDARD && privacy !== Privacy.ZDR) throw invalidRequest();
+    const timeout = validateTimeout(field(opts, 'timeout'), 30);
+    const signal = validateSignal(field(opts, 'signal'));
     return this.#openRouter.listModels(kind, privacy, timeout, signal);
   }
 
+  complete(
+    settings: Settings,
+    task: string,
+    messages: readonly Message[],
+    options: CompleteOptions & { readonly schema: JSONObject },
+  ): Promise<Completion & { readonly parsed: JSONObject }>;
+  complete(
+    settings: Settings,
+    task: string,
+    messages: readonly Message[],
+    options?: CompleteOptions,
+  ): Promise<Completion>;
   async complete(
     settings: Settings,
     task: string,
@@ -450,15 +521,15 @@ export class Client {
     validateSettings(settings);
     const registered = this.#requireTask(task);
     const opts = fields(options);
-    const timeout = validateTimeout(opts['timeout'], 60);
-    const signal = validateSignal(opts['signal']);
-    const effort = reasoningEffort(opts['reasoningEffort']);
-    const maxTokens = boundedInt(opts['maxOutputTokens']);
-    const model = registered.resolveModel(settings.provider);
+    const timeout = validateTimeout(field(opts, 'timeout'), 60);
+    const signal = validateSignal(field(opts, 'signal'));
+    const effort = reasoningEffort(field(opts, 'reasoningEffort'));
+    const maxTokens = boundedInt(field(opts, 'maxOutputTokens'));
+    const model = requireString(registered.resolveModel(settings.provider));
     const payload = messageSnapshot(messages);
-    const prepared = await prepare(opts['schema'], this.#openRouter);
+    const prepared = await prepare(field(opts, 'schema'), this.#openRouter);
     throwIfAborted(signal);
-    const key = requireKey(await this.#selectedKey(settings, signal));
+    const key = requireKey(await this.#selectedKey(settings, signal), signal);
     return this.#openRouter.complete(
       { apiKey: key, model, timeout, privacy: registered.privacy, signal },
       payload,
@@ -471,14 +542,14 @@ export class Client {
   async decide(settings: Settings, task: string, params: DecideParams): Promise<Decision> {
     validateSettings(settings);
     const registered = this.#requireTask(task, false);
-    const model = registered.resolveModel(settings.provider);
+    const model = requireString(registered.resolveModel(settings.provider));
     const opts = optionalFields(params);
-    const timeout = validateTimeout(opts['timeout'], 10);
-    const signal = validateSignal(opts['signal']);
-    const state = requireString(opts['state']);
-    const questions = decisionQuestions(opts['questions']);
+    const timeout = validateTimeout(field(opts, 'timeout'), 10);
+    const signal = validateSignal(field(opts, 'signal'));
+    const state = requireString(field(opts, 'state'));
+    const questions = decisionQuestions(field(opts, 'questions'));
     throwIfAborted(signal);
-    const key = requireKey(await this.#selectedKey(settings, signal));
+    const key = requireKey(await this.#selectedKey(settings, signal), signal);
     return this.#openRouter.decide(
       { apiKey: key, model, timeout, privacy: registered.privacy, signal },
       state,
@@ -489,15 +560,15 @@ export class Client {
   async choose(settings: Settings, task: string, params: ChooseParams): Promise<Choice> {
     validateSettings(settings);
     const registered = this.#requireTask(task, false);
-    const model = registered.resolveModel(settings.provider);
+    const model = requireString(registered.resolveModel(settings.provider));
     const opts = optionalFields(params);
-    const timeout = validateTimeout(opts['timeout'], 10);
-    const signal = validateSignal(opts['signal']);
-    const state = requireString(opts['state']);
-    const instructions = requireNonblank(opts['instructions']);
-    const choices = choiceOptions(opts['options']);
+    const timeout = validateTimeout(field(opts, 'timeout'), 10);
+    const signal = validateSignal(field(opts, 'signal'));
+    const state = requireString(field(opts, 'state'));
+    const instructions = requireNonblank(field(opts, 'instructions'));
+    const choices = choiceOptions(field(opts, 'options'));
     throwIfAborted(signal);
-    const key = requireKey(await this.#selectedKey(settings, signal));
+    const key = requireKey(await this.#selectedKey(settings, signal), signal);
     return this.#openRouter.choose(
       { apiKey: key, model, timeout, privacy: registered.privacy, signal },
       state,
@@ -514,15 +585,15 @@ export class Client {
   ): Promise<Embeddings> {
     validateSettings(settings);
     const registered = this.#requireTask(task, false);
-    const model = registered.resolveModel(settings.provider);
+    const model = requireString(registered.resolveModel(settings.provider));
     const opts = fields(options);
-    const timeout = validateTimeout(opts['timeout'], 60);
-    const signal = validateSignal(opts['signal']);
+    const timeout = validateTimeout(field(opts, 'timeout'), 60);
+    const signal = validateSignal(field(opts, 'signal'));
     const snapshot = textSnapshot(texts);
-    const dimensions = boundedInt(opts['dimensions'], 65536);
-    const inputType = optionalNonblank(opts['inputType']);
+    const dimensions = boundedInt(field(opts, 'dimensions'), 65536);
+    const inputType = optionalNonblank(field(opts, 'inputType'));
     throwIfAborted(signal);
-    const key = requireKey(await this.#selectedKey(settings, signal));
+    const key = requireKey(await this.#selectedKey(settings, signal), signal);
     return this.#openRouter.embed(
       { apiKey: key, model, timeout, privacy: registered.privacy, signal },
       snapshot,
@@ -534,15 +605,15 @@ export class Client {
   async rerank(settings: Settings, task: string, params: RerankParams): Promise<Ranking> {
     validateSettings(settings);
     const registered = this.#requireTask(task, false);
-    const model = registered.resolveModel(settings.provider);
+    const model = requireString(registered.resolveModel(settings.provider));
     const opts = optionalFields(params);
-    const timeout = validateTimeout(opts['timeout'], 30);
-    const signal = validateSignal(opts['signal']);
-    const query = requireNonblank(opts['query']);
-    const documents = textSnapshot(opts['documents']);
-    const topN = boundedInt(opts['topN']);
+    const timeout = validateTimeout(field(opts, 'timeout'), 30);
+    const signal = validateSignal(field(opts, 'signal'));
+    const query = requireNonblank(field(opts, 'query'));
+    const documents = textSnapshot(field(opts, 'documents'));
+    const topN = boundedInt(field(opts, 'topN'));
     throwIfAborted(signal);
-    const key = requireKey(await this.#selectedKey(settings, signal));
+    const key = requireKey(await this.#selectedKey(settings, signal), signal);
     return this.#openRouter.rerank(
       { apiKey: key, model, timeout, privacy: registered.privacy, signal },
       query,
@@ -560,16 +631,16 @@ export class Client {
     validateSettings(settings);
     const registered = this.#requireTask(task);
     const opts = fields(options);
-    const timeout = validateTimeout(opts['timeout'], 60);
-    const signal = validateSignal(opts['signal']);
-    const effort = reasoningEffort(opts['reasoningEffort']);
-    const maxTokens = boundedInt(opts['maxOutputTokens']);
-    const model = registered.resolveModel(settings.provider);
+    const timeout = validateTimeout(field(opts, 'timeout'), 60);
+    const signal = validateSignal(field(opts, 'signal'));
+    const effort = reasoningEffort(field(opts, 'reasoningEffort'));
+    const maxTokens = boundedInt(field(opts, 'maxOutputTokens'));
+    const model = requireString(registered.resolveModel(settings.provider));
     validateBatchPrivacy(registered.privacy);
     const items = batchItems(requests, effort, maxTokens);
-    const prepared = await prepare(opts['schema'], this.#openRouter);
+    const prepared = await prepare(field(opts, 'schema'), this.#openRouter);
     throwIfAborted(signal);
-    const key = requireKey(await this.#selectedKey(settings, signal));
+    const key = requireKey(await this.#selectedKey(settings, signal), signal);
     return this.#openRouter.submitBatch(
       { apiKey: key, model, timeout, privacy: registered.privacy, signal },
       items,
@@ -594,13 +665,13 @@ export class Client {
     validateSettings(settings);
     const validated = toBatchId(batchId);
     const opts = fields(options);
-    const timeout = validateTimeout(opts['timeout'], 60);
-    const signal = validateSignal(opts['signal']);
-    const cursor = optionalNonblank(opts['cursor']);
-    const limit = boundedInt(opts['limit'], 1000);
-    const prepared = await prepare(opts['schema'], this.#openRouter);
+    const timeout = validateTimeout(field(opts, 'timeout'), 60);
+    const signal = validateSignal(field(opts, 'signal'));
+    const cursor = optionalNonblank(field(opts, 'cursor'));
+    const limit = boundedInt(field(opts, 'limit'), 1000);
+    const prepared = await prepare(field(opts, 'schema'), this.#openRouter);
     throwIfAborted(signal);
-    const key = requireKey(await this.#selectedKey(settings, signal));
+    const key = requireKey(await this.#selectedKey(settings, signal), signal);
     return this.#openRouter.batchResults(
       key,
       validated,
@@ -633,10 +704,10 @@ export class Client {
     validateSettings(settings);
     const validated = toBatchId(id);
     const opts = fields(options);
-    const timeout = validateTimeout(opts['timeout'], 10);
-    const signal = validateSignal(opts['signal']);
+    const timeout = validateTimeout(field(opts, 'timeout'), 10);
+    const signal = validateSignal(field(opts, 'signal'));
     throwIfAborted(signal);
-    const key = requireKey(await this.#selectedKey(settings, signal));
+    const key = requireKey(await this.#selectedKey(settings, signal), signal);
     return { key, id: validated, timeout, signal };
   }
 
@@ -656,8 +727,9 @@ export class Client {
   }
 
   async #selectedKey(settings: Settings, signal?: AbortSignalLike): Promise<unknown> {
+    throwIfAborted(signal);
     if (settings.credentialSource === CredentialSource.ENVIRONMENT) {
-      const info = providers()[0];
+      const info = providers().find(({ provider }) => provider === settings.provider);
       return info === undefined ? undefined : lookupEnvironment(this.#environment, info.envVar);
     }
     const store = this.#requireStore();
@@ -668,6 +740,7 @@ export class Client {
       throwIfAborted(signal);
       throw new CamlockError(ErrorCode.STORE_UNAVAILABLE);
     }
+    throwIfAborted(signal);
     if (key === undefined || key === null || typeof key === 'string') return key;
     throw new CamlockError(ErrorCode.STORE_UNAVAILABLE);
   }

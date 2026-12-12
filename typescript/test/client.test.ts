@@ -1,8 +1,11 @@
+import { runInNewContext } from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  CamlockError,
   Client,
   CredentialSource,
   ModelLevel,
+  Privacy,
   Provider,
   Settings,
   Task,
@@ -85,6 +88,23 @@ function batchJobBody(status = 'validating'): ResponseLike {
   );
 }
 
+function resultRow(id: string, text = '{}') {
+  return {
+    custom_id: id,
+    response: {
+      status_code: 200,
+      body: {
+        model: PINNED_MODEL,
+        choices: [{ finish_reason: 'stop', message: { content: text } }],
+      },
+    },
+  };
+}
+
+function resultPage(data: readonly unknown[]): ResponseLike {
+  return new Response(JSON.stringify({ data, has_more: false }));
+}
+
 function sentKeys(body: string | undefined, ...path: string[]): string[] {
   let value: StrictJsonValue | undefined = parseStrictJsonObject(body ?? '');
   for (const key of path) {
@@ -118,7 +138,24 @@ describe('construction', () => {
   it('rejects invalid options and tasks', () => {
     expect(() => new Client([], { fetch: 'fetch' as never })).toThrow('invalid request');
     expect(() => new Client([], { environment: 3 as never })).toThrow('invalid request');
-    expect(() => new Client([], { keyStore: 'store' as never })).toThrow('invalid request');
+    expect(() => new Client([], { environment: [] as never })).toThrow('invalid request');
+    expect(() => new Client([], { environment: new Map() as never })).toThrow('invalid request');
+    const inaccessibleStore = {
+      get getKey() {
+        throw new Error('store unavailable');
+      },
+      setKey: () => undefined,
+    };
+    const invalidStores = [
+      'store',
+      {},
+      { getKey: () => null },
+      { setKey: () => undefined },
+      inaccessibleStore,
+    ];
+    for (const keyStore of invalidStores) {
+      expect(() => new Client([], { keyStore: keyStore as never })).toThrow('invalid request');
+    }
     expect(() => new Client([], 'options' as never)).toThrow('invalid request');
     expect(() => new Client([{ name: 'x' } as Task])).toThrow('registered task');
   });
@@ -183,12 +220,22 @@ describe('status', () => {
       { getKey: () => Promise.reject(new Error(SYNTHETIC_KEY)), setKey: () => undefined },
       { getKey: () => 42 as never, setKey: () => undefined },
       { getKey: () => Promise.resolve(42 as never), setKey: () => undefined },
-      {} as KeyStore,
     ];
     for (const store of failing) {
       await expectCode(() => appClient(store).status(APP_SETTINGS), 'store_unavailable');
     }
     await expectCode(() => appClient(null).status(APP_SETTINGS), 'store_unavailable');
+  });
+
+  it('cancels a pending status store read', async () => {
+    const controller = new AbortController();
+    const reason = new Error('stop reading');
+    const getKey = vi.fn(() => new Promise<null>(() => undefined));
+    const client = appClient({ getKey, setKey: () => undefined });
+    const pending = client.status(APP_SETTINGS, { signal: controller.signal });
+    expect(getKey).toHaveBeenCalledWith(Provider.OPENROUTER);
+    controller.abort(reason);
+    await expect(pending).rejects.toBe(reason);
   });
 });
 
@@ -310,6 +357,16 @@ describe('catalog validation', () => {
 
 describe('request validation before key lookup', () => {
   const badTimeouts: unknown[] = [0, -1, Number.NaN, Infinity, '5', null];
+
+  it('rejects a malformed pinned model before reading the key', async () => {
+    const task = new Task('summary', { openrouter: '\ud800' });
+    const { client, store } = strictClient([task]);
+    await expectCode(
+      () => client.complete(APP_SETTINGS, task.name, SYNTHETIC_MESSAGES),
+      'invalid_request',
+    );
+    expect(store.actions).toEqual([]);
+  });
 
   it('rejects invalid complete arguments', async () => {
     const { client, store, mock } = strictClient();
@@ -551,6 +608,35 @@ describe('request validation before key lookup', () => {
 });
 
 describe('requests', () => {
+  it.each([
+    { privacy: Privacy.NO_TRAINING, provider: { data_collection: 'deny' } },
+    { privacy: Privacy.ZDR, provider: { zdr: true } },
+  ])('sends $privacy routing for each operation', async ({ privacy, provider }) => {
+    const mock = mockFetch(() => new Response('{}', { status: 400 }));
+    const client = envClient(mock, [new Task('labels', { openrouter: PINNED_MODEL }, privacy)]);
+    const calls = [
+      () =>
+        client.complete(ENV_SETTINGS, 'labels', SYNTHETIC_MESSAGES, { schema: { type: 'object' } }),
+      () => client.complete(ENV_SETTINGS, 'labels', SYNTHETIC_MESSAGES),
+      () =>
+        client.decide(ENV_SETTINGS, 'labels', { state: 'Draft', questions: { review: 'Review?' } }),
+      () =>
+        client.choose(ENV_SETTINGS, 'labels', {
+          state: 'Draft',
+          instructions: 'Pick a team',
+          options: { one: 'Team one', two: 'Team two' },
+        }),
+      () => client.embed(ENV_SETTINGS, 'labels', ['Draft']),
+      () => client.rerank(ENV_SETTINGS, 'labels', { query: 'Draft', documents: ['Draft'] }),
+    ];
+    for (const call of calls)
+      await expectFailure({ code: 'invalid_request', statusCode: 400 }, call);
+    expect(mock.requests.map(sentPayload)).toEqual([
+      expect.objectContaining({ provider: { require_parameters: true, ...provider } }),
+      ...Array.from({ length: 5 }, () => expect.objectContaining({ provider })),
+    ]);
+  });
+
   it('uses an async key store and sends ordered batch payloads', async () => {
     const mock = respondWith(batchJobBody());
     const store: KeyStore = { getKey: async () => 'async-key', setKey: async () => undefined };
@@ -725,6 +811,95 @@ describe('abort signals', () => {
     );
     expect(error).toBe(reason);
   });
+
+  it('handles a key-store rejection after the lookup cancels the call', async () => {
+    const controller = new AbortController();
+    const reason = new Error('caller stopped');
+    const client = appClient(
+      {
+        getKey: async () => {
+          controller.abort(reason);
+          throw new Error('store failed');
+        },
+        setKey: () => undefined,
+      },
+      rejectingFetch(),
+    );
+
+    await expect(client.testConnection(APP_SETTINGS, { signal: controller.signal })).rejects.toBe(
+      reason,
+    );
+  });
+
+  it('reports the saved key when cancellation arrives during the store write', async () => {
+    const controller = new AbortController();
+    const store = new RecordingStore();
+    const client = appClient({
+      getKey: (provider) => store.getKey(provider),
+      setKey: async (provider, key) => {
+        controller.abort();
+        await Promise.resolve();
+        await store.setKey(provider, key);
+      },
+    });
+
+    await expect(
+      client.configure(APP_SETTINGS, { apiKey: SYNTHETIC_KEY, signal: controller.signal }),
+    ).resolves.toBe(APP_SETTINGS);
+    expect(await store.getKey(Provider.OPENROUTER)).toBe(SYNTHETIC_KEY);
+  });
+
+  it('preserves an abort reason with an HTTP status across request error mapping', async () => {
+    const reason = new CamlockError('invalid_request', { statusCode: 404 });
+    for (const request of ['modelInfo', 'batchStatus'] as const) {
+      const controller = new AbortController();
+      const signal = controller.signal;
+      const client = envClient(
+        mockFetch(() => {
+          controller.abort(reason);
+          return keyResponse();
+        }),
+      );
+      const result =
+        request === 'modelInfo'
+          ? client.modelInfo(Provider.OPENROUTER, 'summary', { signal })
+          : client.batchStatus(ENV_SETTINGS, BATCH_ID, { signal });
+      await expect(result).rejects.toBe(reason);
+    }
+  });
+
+  it('rejects a batch page when cancellation arrives during item validation', async () => {
+    const controller = new AbortController();
+    const reason = new CamlockError('invalid_request', { statusCode: 404 });
+    const schedule = globalThis.setTimeout;
+    const timer = vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback, delay) => {
+      if (delay === 0) controller.abort(reason);
+      return schedule(callback, delay);
+    });
+    const client = envClient(respondWith(resultPage([resultRow('summary')])));
+    await expect(
+      client.batchResults(ENV_SETTINGS, BATCH_ID, {
+        schema: { type: 'object' },
+        signal: controller.signal,
+      }),
+    ).rejects.toBe(reason);
+    expect(timer).toHaveBeenCalledWith(expect.any(Function), 0);
+  });
+
+  it('preserves cancellation from the environment callback before reporting a missing key', async () => {
+    const controller = new AbortController();
+    const reason = new Error('stop lookup');
+    const client = new Client([], {
+      environment: () => {
+        controller.abort(reason);
+        return undefined;
+      },
+      fetch: rejectingFetch().fetch,
+    });
+    await expect(client.keyStatus(ENV_SETTINGS, { signal: controller.signal })).rejects.toBe(
+      reason,
+    );
+  });
 });
 
 describe('url base', () => {
@@ -735,7 +910,136 @@ describe('url base', () => {
   });
 });
 
+describe('batch result pages', () => {
+  it('returns text for schema-free rows and rejects responses beyond the requested limit', async () => {
+    const rows = [resultRow('first'), resultRow('second')];
+    const plain = envClient(respondWith(resultPage(rows)));
+    const page = await plain.batchResults(ENV_SETTINGS, BATCH_ID);
+    expect(page.results).toMatchObject([
+      { id: 'first', error: null, completion: { text: '{}', parsed: null } },
+      { id: 'second', error: null, completion: { text: '{}', parsed: null } },
+    ]);
+
+    const limited = envClient(respondWith(resultPage(rows)));
+    await expectFailure({ code: 'invalid_response', statusCode: 200 }, () =>
+      limited.batchResults(ENV_SETTINGS, BATCH_ID, { limit: 1 }),
+    );
+  });
+
+  it('checks every result identifier before validating the first completion', async () => {
+    const { BatchSchemaValidator } = await import('../src/internal/schema/index.js');
+    const validate = vi.spyOn(BatchSchemaValidator.prototype, 'validate');
+    const client = envClient(respondWith(resultPage([resultRow('first'), resultRow(' ')])));
+    await expectFailure({ code: 'invalid_response', statusCode: 200 }, () =>
+      client.batchResults(ENV_SETTINGS, BATCH_ID, { schema: { type: 'object' } }),
+    );
+    expect(validate).not.toHaveBeenCalled();
+  });
+
+  it('validates a full page with a bounded number of timer yields', async () => {
+    vi.spyOn(performance, 'now').mockReturnValue(0);
+    const timer = vi.spyOn(globalThis, 'setTimeout');
+    const rows = Array.from({ length: 1000 }, (_, index) => resultRow(String(index)));
+    const client = envClient(respondWith(resultPage(rows)));
+    const page = await client.batchResults(ENV_SETTINGS, BATCH_ID, {
+      schema: { type: 'object' },
+      limit: 1000,
+      timeout: 1,
+    });
+    expect(page.results.map(({ completion }) => completion?.parsed)).toEqual(rows.map(() => ({})));
+    expect(timer.mock.calls.filter(([, delay]) => delay === 0)).toHaveLength(1);
+  });
+
+  it('rejects a page whose validation budget expires at the first yield', async () => {
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+    const schedule = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback, delay) => {
+      if (delay === 0) clock.mockReturnValue(1_000);
+      return schedule(callback, delay);
+    });
+    const client = envClient(respondWith(resultPage([resultRow('first')])));
+    await expect(
+      client.batchResults(ENV_SETTINGS, BATCH_ID, {
+        schema: { type: 'object' },
+        timeout: 1,
+      }),
+    ).rejects.toMatchObject({ code: 'timeout', statusCode: 200 });
+  });
+});
+
 describe('schema preparation', () => {
+  it('accepts settings and schemas made in a separate realm', async () => {
+    const settings = Settings.fromMapping(
+      runInNewContext('({ provider: "openrouter", credential_source: "environment" })'),
+    );
+    const schema = runInNewContext(
+      '({ type: "object", properties: { label: { type: "string" } } })',
+    ) as { type: 'object' };
+    const client = envClient(respondWith(jsonResponse(chatBody('{"label":"Draft"}'))));
+    const result = await client.complete(settings, 'labels', SYNTHETIC_MESSAGES, { schema });
+    expect(result.parsed).toEqual({ label: 'Draft' });
+  });
+
+  it('snapshots the caller schema before yielding in each schema-aware operation', async () => {
+    const schema = { type: 'object', properties: { label: { const: 'Draft' } } };
+    const text = '{"label":"Draft"}';
+    const completion = envClient(respondWith(jsonResponse(chatBody(text))));
+    const pendingCompletion = completion.complete(ENV_SETTINGS, 'labels', SYNTHETIC_MESSAGES, {
+      schema,
+    });
+    schema.properties.label.const = 'Updated';
+    expect((await pendingCompletion).parsed).toEqual({ label: 'Draft' });
+
+    schema.properties.label.const = 'Draft';
+    const mock = respondWith(batchJobBody());
+    const pendingSubmit = envClient(mock).submitBatch(ENV_SETTINGS, 'labels', BATCH_ITEMS, {
+      schema,
+    });
+    schema.properties.label.const = 'Updated';
+    expect((await pendingSubmit).id).toBe(BATCH_ID);
+    const sent = sentPayload(mock.requests[0]);
+    expect(sent).toMatchObject({
+      requests: [
+        {
+          body: {
+            response_format: {
+              json_schema: { schema: { properties: { label: { const: 'Draft' } } } },
+            },
+          },
+        },
+        {
+          body: {
+            response_format: {
+              json_schema: { schema: { properties: { label: { const: 'Draft' } } } },
+            },
+          },
+        },
+      ],
+    });
+
+    schema.properties.label.const = 'Draft';
+    const batch = envClient(respondWith(resultPage([resultRow('summary', text)])));
+    const pendingPage = batch.batchResults(ENV_SETTINGS, BATCH_ID, { schema });
+    schema.properties.label.const = 'Updated';
+    expect((await pendingPage).results[0]?.completion?.parsed).toEqual({ label: 'Draft' });
+  });
+
+  it('preserves exact completion text and projects finite numbers to JavaScript values', async () => {
+    const schema = {
+      type: 'object',
+      properties: { total: { exclusiveMinimum: 9007199254740992 } },
+    };
+    const text = '{"total":9007199254740993}';
+    const client = envClient(respondWith(jsonResponse(chatBody(text))));
+    const result = await client.complete(ENV_SETTINGS, 'labels', SYNTHETIC_MESSAGES, { schema });
+    expect(result.text).toBe(text);
+    expect(result.parsed['total']).toBe(9007199254740992);
+    const tooLarge = envClient(respondWith(jsonResponse(chatBody(`{"total":${'9'.repeat(311)}}`))));
+    await expectFailure({ code: 'invalid_structured_output', statusCode: 200 }, () =>
+      tooLarge.complete(ENV_SETTINGS, 'labels', SYNTHETIC_MESSAGES, { schema }),
+    );
+  });
+
   it('prepares the schema before reading the key', async () => {
     const store = new RecordingStore(SYNTHETIC_KEY);
     const client = new Client(standardTasks(), { keyStore: store, fetch: rejectingFetch().fetch });

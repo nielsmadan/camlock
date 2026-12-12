@@ -14,6 +14,11 @@ export function isUnicodeSpace(codePoint: number): boolean {
   );
 }
 
+export function copyString(text: string): string {
+  // Copy the substring out of its backing response string.
+  return ` ${text}`.slice(1);
+}
+
 export function isBlank(text: string): boolean {
   for (const ch of text) {
     if (!isUnicodeSpace(ch.codePointAt(0) ?? 0)) return false;

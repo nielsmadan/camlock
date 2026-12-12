@@ -1,5 +1,6 @@
 import type { JSONObject, JSONValue } from '../contracts.js';
-import { hasLoneSurrogate } from './text.js';
+import { isPlainRecord } from './record.js';
+import { copyString, hasLoneSurrogate } from './text.js';
 
 export interface StrictJsonNumber {
   readonly kind: 'number';
@@ -405,7 +406,17 @@ type WriteWork =
   | { readonly kind: 'raw'; readonly raw: string }
   | { readonly kind: 'value'; readonly value: StrictJsonValue };
 
-export function serializeStrictJson(value: StrictJsonValue): string {
+interface CanonicalJsonOptions {
+  readonly number: (value: StrictJsonNumber) => string;
+  readonly accountWork?: ((steps: number) => void) | undefined;
+}
+
+export function serializeStrictJson(
+  value: StrictJsonValue,
+  canonical?: CanonicalJsonOptions,
+): string {
+  const quote = canonical === undefined ? quoteString : (text: string) => JSON.stringify(text);
+  const accountWork = canonical?.accountWork;
   const output: string[] = [];
   const pending: WriteWork[] = [{ kind: 'value', value }];
   for (let work = pending.pop(); work !== undefined; work = pending.pop()) {
@@ -414,12 +425,14 @@ export function serializeStrictJson(value: StrictJsonValue): string {
       continue;
     }
     const current = work.value;
+    accountWork?.(1);
     if (current === null) {
       output.push('null');
     } else if (typeof current === 'boolean') {
       output.push(current ? 'true' : 'false');
     } else if (typeof current === 'string') {
-      output.push(quoteString(current));
+      accountWork?.(Math.ceil(current.length / 16));
+      output.push(quote(current));
     } else if (isStrictJsonArray(current)) {
       const items = current;
       output.push('[');
@@ -429,15 +442,19 @@ export function serializeStrictJson(value: StrictJsonValue): string {
         if (index > 0) pending.push({ kind: 'raw', raw: ',' });
       }
     } else if (isStrictJsonNumber(current)) {
-      output.push(numberLexeme(current));
+      output.push(canonical === undefined ? numberLexeme(current) : canonical.number(current));
     } else if (isStrictJsonObject(current)) {
       const entries = Array.from(current.entries);
+      if (canonical !== undefined) {
+        accountWork?.(entries.length);
+        entries.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+      }
       output.push('{');
       pending.push({ kind: 'raw', raw: '}' });
       for (let index = entries.length - 1; index >= 0; index -= 1) {
         const [key, item] = entries[index] as [string, StrictJsonValue];
         pending.push({ kind: 'value', value: item });
-        pending.push({ kind: 'raw', raw: `${quoteString(key)}:` });
+        pending.push({ kind: 'raw', raw: `${quote(key)}:` });
         if (index > 0) pending.push({ kind: 'raw', raw: ',' });
       }
     } else {
@@ -497,8 +514,7 @@ function openSnapshot(source: object): SnapshotFrame {
       children.push([key, item]);
     }
   } else {
-    const proto: unknown = Object.getPrototypeOf(source);
-    if (proto !== null && proto !== Object.prototype) throw new StrictJsonError('unsupported');
+    if (!isPlainRecord(source)) throw new StrictJsonError('unsupported');
     for (const key of Object.keys(source)) children.push([key, dataValue(source, key)]);
   }
   return { source, children, items: null, entries: new Map(), index: 0 };
@@ -578,13 +594,17 @@ type PlainWork =
   | { readonly source: readonly StrictJsonValue[]; readonly target: JSONValue[] };
 
 function plainChild(value: StrictJsonValue, pending: PlainWork[]): JSONValue {
+  if (typeof value === 'string') return copyString(value);
   if (value === null || typeof value !== 'object') return value;
   if (isStrictJsonArray(value)) {
     const target: JSONValue[] = [];
     pending.push({ source: value, target });
     return target;
   }
-  if (isStrictJsonNumber(value)) return value.value;
+  if (isStrictJsonNumber(value)) {
+    if (!Number.isFinite(value.value)) throw new StrictJsonError('nonFinite');
+    return value.value;
+  }
   if (isStrictJsonObject(value)) {
     const target: MutableJsonObject = {};
     pending.push({ source: value, target });
@@ -605,7 +625,7 @@ export function strictJsonToPlainObject(obj: StrictJsonObject): JSONObject {
     } else {
       const target = work.target as MutableJsonObject;
       for (const [key, item] of (work.source as StrictJsonObject).entries) {
-        assignKey(target, key, plainChild(item, pending));
+        assignKey(target, copyString(key), plainChild(item, pending));
       }
     }
   }

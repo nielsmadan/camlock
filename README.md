@@ -15,7 +15,8 @@ documents go to OpenRouter and the serving provider.
 - [Command-line example](python/examples/README.md)
 - [Shared contract and test fixtures](spec/README.md)
 
-From the repository root, use Python 3.11 or newer, uv, Just, and Lefthook.
+From the repository root, use Python 3.11 or newer, uv, Just, Lefthook, and Node.js with npm.
+For TypeScript development, use Node.js 22.18+ in the 22 line, 24.11+ in the 24 line, or 26 or newer.
 Run `just setup` once after cloning to sync the environment and install the Git hooks.
 
 ```sh

@@ -4,6 +4,7 @@ import type {
   FetchRequestInit,
   FetchSignalLike,
   HeadersLike,
+  ReadableStreamLike,
   ReadableStreamReaderLike,
   ResponseLike,
 } from '../contracts.js';
@@ -245,7 +246,7 @@ class Session {
     try {
       this.#controller?.abort(this.callerAborted ? this.#signal?.reason : undefined);
     } catch {
-      // A throwing abort listener must not escape the timer callback.
+      // The transport can still settle if abort itself throws.
     }
     this.#rejectPending?.(STOPPED);
   }
@@ -284,17 +285,30 @@ interface Cancellable {
   cancel?(reason?: unknown): Promise<unknown>;
 }
 
-function cancelQuietly(target: Cancellable | null | undefined): void {
-  if (typeof target?.cancel !== 'function') return;
+function cancelQuietly(target: Cancellable | null | undefined): boolean {
   try {
+    if (typeof target?.cancel !== 'function') return false;
     Promise.resolve(target.cancel()).catch(() => undefined);
+    return true;
   } catch {
-    // Best effort: the response is discarded either way.
+    return false;
   }
 }
 
-function cancelBody(response: ResponseLike, reader: ReadableStreamReaderLike | null): void {
-  cancelQuietly(reader ?? response.body);
+function cancelResponse(response: unknown): void {
+  try {
+    cancelQuietly((response as Partial<ResponseLike> | null | undefined)?.body);
+  } catch {
+    // The response is discarded even if its adapter fails to provide a stream.
+  }
+}
+
+function releaseReader(reader: ReadableStreamReaderLike | null): void {
+  try {
+    reader?.releaseLock?.();
+  } catch {
+    // Preserve the request's outcome if the adapter fails to release its reader.
+  }
 }
 
 interface BodyOutcome {
@@ -329,15 +343,14 @@ function bodyFailure(session: Session, signal: AbortSignalLike | undefined): Bod
 const REJECTED: BodyOutcome = { body: null, failure: ErrorCode.INVALID_RESPONSE };
 
 async function readStream(
-  response: ResponseLike,
+  stream: ReadableStreamLike,
   session: Session,
   signal: AbortSignalLike | undefined,
 ): Promise<BodyOutcome> {
   let reader: ReadableStreamReaderLike | null = null;
   let complete = false;
   try {
-    const stream = response.body;
-    reader = stream?.getReader() ?? null;
+    reader = stream.getReader();
     if (reader === null) return REJECTED;
     const active = reader;
     const chunks: Uint8Array[] = [];
@@ -348,7 +361,7 @@ async function readStream(
       if (done) break;
       if (!isUint8Array(value)) return REJECTED;
       if (total + value.byteLength > MAX_RESPONSE_BODY_BYTES) return REJECTED;
-      chunks.push(value);
+      if (value.byteLength > 0) chunks.push(new Uint8Array(value));
       total += value.byteLength;
     }
     complete = true;
@@ -356,7 +369,9 @@ async function readStream(
   } catch {
     return bodyFailure(session, signal);
   } finally {
-    if (!complete) cancelBody(response, reader);
+    const cancelled = !complete && cancelQuietly(reader);
+    releaseReader(reader);
+    if (!complete && !cancelled) cancelQuietly(stream);
   }
 }
 
@@ -366,8 +381,10 @@ async function readBuffered(
   signal: AbortSignalLike | undefined,
 ): Promise<BodyOutcome> {
   try {
+    const { arrayBuffer } = response;
+    if (typeof arrayBuffer !== 'function') return REJECTED;
     session.startPhase();
-    const buffer = await session.guard(() => response.arrayBuffer());
+    const buffer = await session.guard(() => arrayBuffer.call(response));
     if (!isArrayBuffer(buffer)) return REJECTED;
     if (buffer.byteLength > MAX_RESPONSE_BODY_BYTES) return REJECTED;
     return { body: new Uint8Array(buffer), failure: null };
@@ -378,18 +395,23 @@ async function readBuffered(
 
 async function readBody(
   response: ResponseLike,
+  headers: HeadersLike,
   session: Session,
   signal: AbortSignalLike | undefined,
 ): Promise<BodyOutcome> {
-  if (!hasIdentityContentEncoding(response.headers) || declaredLengthTooLarge(response.headers)) {
-    cancelBody(response, null);
+  if (!hasIdentityContentEncoding(headers) || declaredLengthTooLarge(headers)) {
+    cancelResponse(response);
     return REJECTED;
   }
-  const stream = response.body;
-  if (stream !== null && stream !== undefined && typeof stream.getReader === 'function') {
-    return readStream(response, session, signal);
+  try {
+    const stream = response.body;
+    if (stream !== null && stream !== undefined && typeof stream.getReader === 'function') {
+      return readStream(stream, session, signal);
+    }
+    return readBuffered(response, session, signal);
+  } catch {
+    return bodyFailure(session, signal);
   }
-  return readBuffered(response, session, signal);
 }
 
 function resolveFetch(custom: FetchLike | null | undefined): FetchLike | undefined {
@@ -398,13 +420,18 @@ function resolveFetch(custom: FetchLike | null | undefined): FetchLike | undefin
   return typeof global === 'function' ? (global as FetchLike) : undefined;
 }
 
-function isResponseLike(value: unknown): value is ResponseLike {
-  return (
-    value !== null &&
-    typeof value === 'object' &&
-    typeof (value as { status?: unknown }).status === 'number' &&
-    typeof (value as { headers?: { get?: unknown } }).headers?.get === 'function'
-  );
+function responseMetadata(value: unknown): Pick<ResponseLike, 'status' | 'type' | 'headers'> {
+  if (value !== null && typeof value === 'object') {
+    try {
+      const { status, type, headers } = value as Partial<ResponseLike>;
+      if (typeof status === 'number' && typeof headers?.get === 'function') {
+        return { status, type, headers };
+      }
+    } catch {
+      throw new CamlockError(ErrorCode.INVALID_RESPONSE);
+    }
+  }
+  throw new CamlockError(ErrorCode.INVALID_RESPONSE);
 }
 
 export async function sendHttp(request: HttpRequest): Promise<HttpResponse> {
@@ -427,7 +454,7 @@ export async function sendHttp(request: HttpRequest): Promise<HttpResponse> {
     try {
       response = await session.guard(() =>
         Promise.resolve(fetchFn(request.url, init)).then((late) => {
-          if (session.stopped && isResponseLike(late)) cancelBody(late, null);
+          if (session.stopped) cancelResponse(late);
           return late;
         }),
       );
@@ -435,18 +462,22 @@ export async function sendHttp(request: HttpRequest): Promise<HttpResponse> {
       if (session.callerAborted) throw abortReason(signal);
       throw new CamlockError(session.timedOut ? ErrorCode.TIMEOUT : ErrorCode.NETWORK_ERROR);
     }
-    if (!isResponseLike(response)) throw new CamlockError(ErrorCode.INVALID_RESPONSE);
-    const { status } = response;
-    if (response.type === 'opaqueredirect' || status === 0) {
-      cancelBody(response, null);
+    if (session.callerAborted) {
+      cancelResponse(response);
+      throw abortReason(signal);
+    }
+    const { status, type, headers } = responseMetadata(response);
+    if (type === 'opaqueredirect' || status === 0) {
+      cancelResponse(response);
       throw new CamlockError(ErrorCode.PROVIDER_ERROR, { statusCode: null });
     }
     if (!Number.isInteger(status) || status < 100 || status > 599) {
-      cancelBody(response, null);
+      cancelResponse(response);
       throw new CamlockError(ErrorCode.INVALID_RESPONSE);
     }
-    const outcome = await readBody(response, session, signal);
-    return { status, headers: response.headers, body: outcome.body, failure: outcome.failure };
+    const outcome = await readBody(response as ResponseLike, headers, session, signal);
+    if (session.callerAborted) throw abortReason(signal);
+    return { status, headers, body: outcome.body, failure: outcome.failure };
   } finally {
     session.dispose();
   }

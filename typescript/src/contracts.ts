@@ -1,21 +1,33 @@
 import { CamlockError, ErrorCode } from './errors.js';
+import { isPlainRecord } from './internal/record.js';
 import { isBlank } from './internal/text.js';
 
 export const REJECTS_DUPLICATE_JSON_KEYS = true as const;
 
-export const Provider = { OPENROUTER: 'openrouter' } as const;
+export const Provider = /* @__PURE__ */ Object.freeze({ OPENROUTER: 'openrouter' } as const);
 export type Provider = (typeof Provider)[keyof typeof Provider];
 
-export const CredentialSource = { APP_KEY: 'app_key', ENVIRONMENT: 'environment' } as const;
+export const CredentialSource = /* @__PURE__ */ Object.freeze({
+  APP_KEY: 'app_key',
+  ENVIRONMENT: 'environment',
+} as const);
 export type CredentialSource = (typeof CredentialSource)[keyof typeof CredentialSource];
 
-export const ModelLevel = { SMALL: 'small', STANDARD: 'standard', LARGE: 'large' } as const;
+export const ModelLevel = /* @__PURE__ */ Object.freeze({
+  SMALL: 'small',
+  STANDARD: 'standard',
+  LARGE: 'large',
+} as const);
 export type ModelLevel = (typeof ModelLevel)[keyof typeof ModelLevel];
 
-export const Privacy = { STANDARD: 'standard', NO_TRAINING: 'no_training', ZDR: 'zdr' } as const;
+export const Privacy = /* @__PURE__ */ Object.freeze({
+  STANDARD: 'standard',
+  NO_TRAINING: 'no_training',
+  ZDR: 'zdr',
+} as const);
 export type Privacy = (typeof Privacy)[keyof typeof Privacy];
 
-export const ReasoningEffort = {
+export const ReasoningEffort = /* @__PURE__ */ Object.freeze({
   NONE: 'none',
   MINIMAL: 'minimal',
   LOW: 'low',
@@ -23,18 +35,18 @@ export const ReasoningEffort = {
   HIGH: 'high',
   XHIGH: 'xhigh',
   MAX: 'max',
-} as const;
+} as const);
 export type ReasoningEffort = (typeof ReasoningEffort)[keyof typeof ReasoningEffort];
 
-export const RequestKind = {
+export const RequestKind = /* @__PURE__ */ Object.freeze({
   COMPLETION: 'completion',
   DECISION: 'decision',
   EMBEDDING: 'embedding',
   RERANK: 'rerank',
-} as const;
+} as const);
 export type RequestKind = (typeof RequestKind)[keyof typeof RequestKind];
 
-export const BatchStatus = {
+export const BatchStatus = /* @__PURE__ */ Object.freeze({
   PENDING: 'pending',
   IN_PROGRESS: 'in_progress',
   CANCELLING: 'cancelling',
@@ -42,7 +54,7 @@ export const BatchStatus = {
   FAILED: 'failed',
   EXPIRED: 'expired',
   CANCELLED: 'cancelled',
-} as const;
+} as const);
 export type BatchStatus = (typeof BatchStatus)[keyof typeof BatchStatus];
 
 export function isTerminalBatchStatus(status: BatchStatus): boolean {
@@ -67,16 +79,12 @@ function enumValue<T extends string>(table: Readonly<Record<string, T>>, value: 
   return null;
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  const proto: unknown = Object.getPrototypeOf(value);
-  return (
-    (proto === Object.prototype || proto === null) &&
-    Object.getOwnPropertySymbols(value).length === 0
-  );
+function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
+  return isPlainRecord(value) && Object.getOwnPropertySymbols(value).length === 0;
 }
 
 export class Settings {
+  declare private readonly settingsBrand: unknown;
   readonly provider: Provider;
   readonly credentialSource: CredentialSource;
 
@@ -134,7 +142,7 @@ export function providers(): readonly ProviderInfo[] {
   return PROVIDERS;
 }
 
-export type ModelPolicy = ModelLevel | Readonly<Partial<Record<Provider, string>>>;
+export type ModelPolicy = ModelLevel | Readonly<Record<Provider, string>>;
 
 const DEFAULT_MODELS: ReadonlyMap<string, string> = new Map([
   [`${Provider.OPENROUTER}:${ModelLevel.SMALL}`, 'openai/gpt-5.6-luna'],
@@ -161,10 +169,11 @@ function validateModelPolicy(model: unknown): ModelPolicy {
     entries.push([provider, id]);
   }
   if (entries.length === 0) throw new CamlockError(ErrorCode.INVALID_TASK);
-  return Object.freeze(Object.fromEntries(entries) as Partial<Record<Provider, string>>);
+  return Object.freeze(Object.fromEntries(entries) as Record<Provider, string>);
 }
 
 export class Task {
+  declare private readonly taskBrand: unknown;
   readonly name: string;
   readonly model: ModelPolicy;
   readonly privacy: Privacy;
@@ -191,20 +200,6 @@ export class Task {
     if (modelId === undefined) throw new CamlockError(ErrorCode.INVALID_TASK);
     return modelId;
   }
-}
-
-export function buildTaskRegistry(tasks: Iterable<Task>): Map<string, Task> {
-  const registry = new Map<string, Task>();
-  if (tasks === null || tasks === undefined || typeof tasks[Symbol.iterator] !== 'function') {
-    throw new CamlockError(ErrorCode.INVALID_TASK);
-  }
-  for (const task of tasks) {
-    if (!(task instanceof Task) || registry.has(task.name)) {
-      throw new CamlockError(ErrorCode.INVALID_TASK);
-    }
-    registry.set(task.name, task);
-  }
-  return registry;
 }
 
 export type MessageRole = 'system' | 'user' | 'assistant';
@@ -277,19 +272,20 @@ export interface BatchJob {
   readonly finalizedAt: number | null;
   readonly usage: Usage | null;
 }
-export interface BatchResult {
+export type BatchResult = {
   readonly id: string;
-  readonly completion: Completion | null;
-  readonly error: ErrorCode | null;
-  readonly statusCode: number | null;
-}
-export interface BatchResultsPage {
+} & (
+  | { readonly completion: Completion; readonly error: null; readonly statusCode: number }
+  | { readonly completion: null; readonly error: ErrorCode; readonly statusCode: number | null }
+);
+export type BatchResultsPage = {
   readonly provider: Provider;
   readonly batchId: string;
   readonly results: readonly BatchResult[];
-  readonly hasMore: boolean;
-  readonly nextCursor: string | null;
-}
+} & (
+  | { readonly hasMore: true; readonly nextCursor: string }
+  | { readonly hasMore: false; readonly nextCursor: string | null }
+);
 export interface ConnectionStatus {
   readonly settings: Settings | null;
   readonly keyAvailable: boolean;
@@ -347,13 +343,16 @@ export interface ReadableStreamLike {
   getReader(): ReadableStreamReaderLike;
   cancel?(reason?: unknown): Promise<unknown>;
 }
-export interface ResponseLike {
+interface ResponseMetadata {
   readonly status: number;
   readonly type?: string | undefined;
   readonly headers: HeadersLike;
-  readonly body?: ReadableStreamLike | null | undefined;
-  arrayBuffer(): Promise<ArrayBuffer>;
 }
+export type ResponseLike = ResponseMetadata &
+  (
+    | { readonly body: ReadableStreamLike; arrayBuffer?(): Promise<ArrayBuffer> }
+    | { readonly body?: ReadableStreamLike | null | undefined; arrayBuffer(): Promise<ArrayBuffer> }
+  );
 // Shaped so the platform fetch's RequestInit accepts it under exactOptionalPropertyTypes.
 export interface FetchSignalLike {
   readonly aborted: boolean;

@@ -30,47 +30,60 @@ console.log(completion.text);
 `Settings.fromMapping` and `toMapping` read and write the shared `provider` and
 `credential_source` mapping. Structured output takes a Draft 2020-12 JSON Schema as a plain
 object. Failures are `CamlockError` values (from `camlock` or `camlock/errors`) with a stable
-`code` and, when available, the HTTP `status`.
+`code` and, when available, the HTTP `statusCode` and `retryAfter` delay in seconds.
 
-Pass `keyStore` for an app-owned key, `environment` for a variable lookup (an object or a
-function; a lookup that throws counts as an absent key, as under Deno without `--allow-env`) and
-`fetch` to supply your own transport. A key store is yours to write: Camlock reads and writes no
-real credential store. `signal` options take any `AbortSignal`.
+Pass `keyStore` for an app-owned key, `environment` for a variable lookup, or `fetch` to
+supply your own transport. Both key store methods can be asynchronous. An environment lookup
+can be an object or a function. A lookup that throws counts as an absent key, as under Deno
+without `--allow-env`. Pass an `AbortSignal` to cancel an operation. The promise rejects with the
+signal's reason. Once `configure` starts saving a verified key, it waits for the store's result.
+
+`Decision.answers` and `Choice.probabilities` are read-only maps. They follow insertion order
+for `Map` inputs and `Object.keys` order for records, which enumerates array-index keys first in
+ascending order.
 
 ## Runtime notes
 
 - Request strings with lone UTF-16 surrogates are rejected with `invalid_request` before any key
   lookup. Malformed `ClientOptions` (`fetch`, `keyStore`, `environment`) are rejected with
   `invalid_request`, and `status(undefined)` behaves like `status(null)`.
-- `FetchLike` and `AbortSignalLike` are structural types, so `globalThis.fetch` and a native
-  `AbortSignal` are assignable under bare ES2023, DOM and `@types/node` libraries, and the
-  published declarations reference neither DOM nor Node types.
-- Browsers: Camlock does not set `Accept-Encoding`, which fetch forbids; it requires
-  identity-encoded bodies, so a response with a non-identity `Content-Encoding` fails with
-  `invalid_response`. `Retry-After` is exposed only if the server allows reading it
-  (`Access-Control-Expose-Headers`) across origins. The `timeout` applies per phase: to
-  the response headers and to each stream read of the body.
+- The published declarations work with bare ES2023. `FetchLike` and `AbortSignalLike` accept
+  the native `fetch` and `AbortSignal` in projects using DOM or Node types.
+- Explicit `maxOutputTokens` and `topN` values must be positive JavaScript safe integers.
+- Camlock requests `Accept-Encoding: identity` on transports that honor the header. Browser
+  Fetch controls that request header. A successful response with a visible non-identity
+  `Content-Encoding` fails with `invalid_response`. Cross-origin servers must expose
+  `Retry-After` for Camlock to report it. The `timeout` is in seconds and applies separately to response
+  headers and to each body read.
 - Response bodies are decoded as UTF-8 only (an optional BOM is stripped) and are limited to
-  16 MiB.
+  16 MiB. Custom transports can expose a body stream so Camlock enforces the limit while
+  reading. Buffered adapters manage their own allocation limits.
 
 ## Schema validation
 
-Schemas are validated offline by an in-package Draft 2020-12 validator. `pattern` and
-`patternProperties` use an in-package ECMA-262 regex engine with a work budget, so a pathological
-pattern fails instead of hanging. The dialect matches the Swift package, not Python's `re`:
+Camlock loads the offline Draft 2020-12 validator when a call supplies a schema. Pass the
+schema to `batchResults` to validate and populate each successful completion's `parsed` field.
+Schema validation compares exact JSON numbers. Completion `text` retains the original number
+literals, and `parsed` uses JavaScript `number` precision. A result that would produce a
+nonfinite number in `parsed` fails with `invalid_structured_output`.
+Schema evaluation has a finite work budget. Batch validation also shares a deadline for the
+entire page, using the request's `timeout` after receipt of the page.
+`pattern` and `patternProperties` use an in-package ECMA-262 regex engine with a work budget.
+The dialect matches the Swift package.
 `\d`, `\w` and `\b` are ASCII-only, `$` never matches before a trailing newline, `\p{...}` is
 accepted and inline flags such as `(?i)` are rejected. See the shared
 [contract](../spec/README.md) for the portable subset.
 
-Model prices are exact decimal strings (`ExactDecimal`), never JavaScript numbers, so no digit
-is lost.
+Valid model prices are returned as exact decimal strings. Missing or invalid prices are `null`.
 
 ## Development
 
+Development requires npm and Node.js 22.18+ in the 22 line, 24.11+ in the 24 line, or 26 or newer.
 From the repository root, `just check-typescript` runs `typescript/Justfile`'s `check`
 (format, lint, type-check, build, tests) and `just check-package-typescript` packs the
-tarball and checks it with publint, are-the-types-wrong, three `tsconfig` profiles, Node, Bun
-and a browser-bundle probe. Run `just setup` once for `npm ci`. The schema differential tests
+tarball and checks it with publint, are-the-types-wrong, three `tsconfig` profiles, Node, Bun,
+Deno, and a browser-bundle probe. CI and release verification also run the installed probe on
+Node 22.14. Run `just setup` once for `npm ci`. The schema differential tests
 need the Python environment (`just setup`); CI sets `CAMLOCK_REQUIRE_PYTHON_REF=1`.
 
 ## Releasing TypeScript
@@ -91,8 +104,12 @@ reruns the checks, publishes the exact checked tarball to npm with provenance fr
 publisher, then creates the GitHub release.
 
 Before the first release, publish a `0.0.0` placeholder of `camlock` manually to reserve the
-name, then add a Trusted Publisher for it on npmjs.com: owner `nielsmadan`, repository
-`camlock`, workflow `release-typescript.yml`, no environment. The workflow stores no npm token.
-Retry a failed publication with
-`gh workflow run release-typescript.yml --ref main -f tag=typescript-v0.1.0`. Never move a
-published tag.
+name. Add a Trusted Publisher on npmjs.com with owner `nielsmadan`, repository `camlock`,
+workflow `release-typescript.yml` and an empty environment field. Enable direct `npm publish`
+under Allowed actions. The first successful publish must complete within two days of setup.
+See the [npm trusted publishing instructions](https://docs.npmjs.com/trusted-publishers/).
+
+If the first publication failed, rerun the original tag-triggered workflow with
+`gh run rerun <run-id>` so npm can attest the release commit. If the tarball is already on npm,
+finish the GitHub release with `gh workflow run release-typescript.yml --ref main -f tag=typescript-v0.1.0`.
+Never move a published tag.

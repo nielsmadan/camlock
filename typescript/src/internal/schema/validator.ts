@@ -3,9 +3,9 @@ import { CamlockError, ErrorCode } from '../../errors.js';
 import {
   isStrictJsonObject,
   parseStrictJsonObject,
-  serializeStrictJson,
   snapshotCallerJsonValue,
   strictJsonToPlainObject,
+  StrictJsonError,
   type StrictJsonObject,
   type StrictJsonValue,
 } from '../json.js';
@@ -23,7 +23,6 @@ import {
   SchemaRegistry,
   subresourceBase,
   subresources,
-  type DynamicScope,
 } from './registry.js';
 import { hasExactNumbers, mentionsRegex } from './values.js';
 
@@ -46,7 +45,6 @@ export const STANDARD_LIMITS: ValidationLimits = Object.freeze({
 
 export interface PreparedSchema {
   readonly wire: StrictJsonObject;
-  readonly wireJson: string;
   readonly usesRegex: boolean;
   readonly base: string;
   readonly registry: SchemaRegistry;
@@ -55,11 +53,6 @@ export interface PreparedSchema {
 
 function isStackOverflow(error: unknown): boolean {
   return error instanceof RangeError;
-}
-
-// Evaluation is synchronous, so the signal is seen only if already aborted on entry.
-function unboundedBudget(limits: ValidationLimits, signal?: AbortSignalLike): ValidationBudget {
-  return new ValidationBudget(Infinity, Number.MAX_SAFE_INTEGER, signal, limits.now);
 }
 
 function evaluatePrepared(
@@ -87,6 +80,13 @@ export function prepareSchema(
   } catch {
     throw invalidSchema();
   }
+  return prepareSchemaSnapshot(snapshot, limits);
+}
+
+export function prepareSchemaSnapshot(
+  snapshot: StrictJsonValue,
+  limits: ValidationLimits = STANDARD_LIMITS,
+): PreparedSchema {
   if (
     !isStrictJsonObject(snapshot) ||
     snapshot.entries.get('type') !== 'object' ||
@@ -95,7 +95,13 @@ export function prepareSchema(
     throw invalidSchema();
   }
   try {
-    return new SchemaPreparation(snapshot, unboundedBudget(limits), limits).run();
+    const budget = new ValidationBudget(
+      DEFAULT_REGEX_DEADLINE_MS,
+      DEFAULT_REGEX_MAX_STEPS,
+      undefined,
+      limits.now,
+    );
+    return new SchemaPreparation(snapshot, budget, limits).run();
   } catch (error) {
     if (error instanceof CamlockError || isStackOverflow(error)) throw invalidSchema();
     throw error;
@@ -135,6 +141,31 @@ function evaluateStructuredOutput(
   if (!valid) throw new CamlockError(ErrorCode.INVALID_STRUCTURED_OUTPUT, { statusCode });
 }
 
+export function validateStructuredJson(
+  text: string,
+  prepared: PreparedSchema,
+  statusCode: number | null,
+  signal?: AbortSignalLike,
+  limits: ValidationLimits = STANDARD_LIMITS,
+): StrictJsonObject {
+  const budget = new ValidationBudget(limits.regexTimeoutMs, limits.maxSteps, signal, limits.now);
+  throwIfAborted(signal);
+  const parsed = parseStructuredOutput(text, statusCode);
+  evaluateStructuredOutput(parsed, prepared, statusCode, limits, budget, signal);
+  return parsed;
+}
+
+function toStructuredOutput(parsed: StrictJsonObject, statusCode: number | null): JSONObject {
+  try {
+    return strictJsonToPlainObject(parsed);
+  } catch (error) {
+    if (error instanceof StrictJsonError && error.reason === 'nonFinite') {
+      throw new CamlockError(ErrorCode.INVALID_STRUCTURED_OUTPUT, { statusCode });
+    }
+    throw error;
+  }
+}
+
 export function validateStructuredOutput(
   text: string,
   prepared: PreparedSchema,
@@ -142,12 +173,10 @@ export function validateStructuredOutput(
   signal?: AbortSignalLike,
   limits: ValidationLimits = STANDARD_LIMITS,
 ): JSONObject {
-  const parsed = parseStructuredOutput(text, statusCode);
-  const budget = prepared.usesRegex
-    ? new ValidationBudget(limits.regexTimeoutMs, limits.maxSteps, signal, limits.now)
-    : unboundedBudget(limits, signal);
-  evaluateStructuredOutput(parsed, prepared, statusCode, limits, budget, signal);
-  return strictJsonToPlainObject(parsed);
+  return toStructuredOutput(
+    validateStructuredJson(text, prepared, statusCode, signal, limits),
+    statusCode,
+  );
 }
 
 function throwIfAborted(signal: AbortSignalLike | undefined): void {
@@ -164,7 +193,7 @@ export class BatchSchemaValidator {
   readonly #prepared: PreparedSchema;
   readonly #limits: ValidationLimits;
   readonly #deadline: number;
-  #budgetHit = false;
+  #nextYieldAt = -Infinity;
 
   constructor(
     prepared: PreparedSchema,
@@ -180,7 +209,7 @@ export class BatchSchemaValidator {
   }
 
   get budgetExhausted(): boolean {
-    return this.#budgetHit || this.#limits.now() >= this.#deadline;
+    return this.#limits.now() >= this.#deadline;
   }
 
   checkBudget(statusCode: number | null): void {
@@ -193,10 +222,16 @@ export class BatchSchemaValidator {
     signal?: AbortSignalLike,
   ): Promise<JSONObject> {
     throwIfAborted(signal);
-    await nextMacrotask();
-    throwIfAborted(signal);
+    this.checkBudget(statusCode);
+    if (this.#limits.now() >= this.#nextYieldAt) {
+      await nextMacrotask();
+      this.#nextYieldAt = this.#limits.now() + 8;
+      throwIfAborted(signal);
+      this.checkBudget(statusCode);
+    }
     const result = this.#validateNow(text, statusCode, signal);
     throwIfAborted(signal);
+    this.checkBudget(statusCode);
     return result;
   }
 
@@ -207,37 +242,23 @@ export class BatchSchemaValidator {
   ): JSONObject {
     const prepared = this.#prepared;
     const limits = this.#limits;
-    if (!prepared.usesRegex) {
-      return validateStructuredOutput(text, prepared, statusCode, signal, limits);
-    }
     const remaining = this.#deadline - limits.now();
-    if (!(remaining > 0)) throw new CamlockError(ErrorCode.TIMEOUT, { statusCode });
-    const parsed = parseStructuredOutput(text, statusCode);
-    const left = this.#deadline - limits.now();
-    if (!(left > 0)) throw new CamlockError(ErrorCode.TIMEOUT, { statusCode });
-    const clipped = left < limits.regexTimeoutMs;
     const budget = new ValidationBudget(
-      clipped ? left : limits.regexTimeoutMs,
+      prepared.usesRegex ? Math.min(remaining, limits.regexTimeoutMs) : remaining,
       limits.maxSteps,
       signal,
       limits.now,
     );
-    try {
-      evaluateStructuredOutput(parsed, prepared, statusCode, limits, budget, signal);
-    } catch (error) {
-      if (error instanceof CamlockError && error.code === ErrorCode.TIMEOUT) {
-        this.#budgetHit = this.#budgetHit || clipped;
-      }
-      throw error;
-    }
-    return strictJsonToPlainObject(parsed);
+    const parsed = parseStructuredOutput(text, statusCode);
+    evaluateStructuredOutput(parsed, prepared, statusCode, limits, budget, signal);
+    return toStructuredOutput(parsed, statusCode);
   }
 }
 
 interface Pending {
   readonly contents: StrictJsonValue;
   readonly base: string;
-  readonly scope: DynamicScope | null;
+  readonly scope: readonly string[];
   readonly checksSchema: boolean;
 }
 
@@ -247,8 +268,8 @@ class SchemaPreparation {
   readonly #registry: SchemaRegistry;
   readonly #budget: ValidationBudget;
   readonly #metaValidator: SchemaEvaluator;
-  readonly #visited = new Map<string, Set<string>>();
-  readonly #serialized = new Map<StrictJsonValue, string>();
+  readonly #visited = new WeakMap<StrictJsonObject, Set<string>>();
+  readonly #checked = new WeakSet<StrictJsonObject>();
   #usesRegex: boolean;
 
   constructor(schema: StrictJsonObject, budget: ValidationBudget, limits: ValidationLimits) {
@@ -268,18 +289,24 @@ class SchemaPreparation {
 
   run(): PreparedSchema {
     const pending: Pending[] = [
-      { contents: this.#schema, base: this.#base, scope: null, checksSchema: true },
+      { contents: this.#schema, base: this.#base, scope: [], checksSchema: true },
     ];
     for (let item = pending.pop(); item !== undefined; item = pending.pop()) {
-      this.#budget.check();
+      this.#budget.consume();
       const object = item.contents;
-      if (!isStrictJsonObject(object) || !this.#markVisited(item.base, object)) continue;
+      if (!isStrictJsonObject(object)) continue;
       this.#check(object, item);
+      if (!this.#markVisited(object, item.base, item.scope)) continue;
       for (const keyword of ['$ref', '$dynamicRef']) {
         const reference = object.entries.get(keyword);
         if (reference === undefined) continue;
         if (typeof reference !== 'string') throw invalidSchema();
-        const resolved = this.#registry.lookup(reference, item.base, item.scope);
+        const resolved = this.#registry.lookup(
+          reference,
+          item.base,
+          item.scope,
+          keyword === '$dynamicRef',
+        );
         if (typeof resolved.contents !== 'boolean' && !isStrictJsonObject(resolved.contents)) {
           throw invalidSchema();
         }
@@ -301,7 +328,6 @@ class SchemaPreparation {
     }
     return Object.freeze({
       wire: this.#schema,
-      wireJson: serializeStrictJson(this.#schema),
       usesRegex: this.#usesRegex,
       base: this.#base,
       registry: this.#registry,
@@ -309,17 +335,12 @@ class SchemaPreparation {
     });
   }
 
-  // Visits are keyed by structural equality, as Swift's Hashable JSONValue is.
-  #markVisited(base: string, contents: StrictJsonObject): boolean {
-    let key = this.#serialized.get(contents);
-    if (key === undefined) {
-      key = serializeStrictJson(contents);
-      this.#serialized.set(contents, key);
-    }
-    let seen = this.#visited.get(base);
+  #markVisited(contents: StrictJsonObject, base: string, scope: readonly string[]): boolean {
+    const key = JSON.stringify([base, scope]);
+    let seen = this.#visited.get(contents);
     if (seen === undefined) {
       seen = new Set();
-      this.#visited.set(base, seen);
+      this.#visited.set(contents, seen);
     }
     if (seen.has(key)) return false;
     seen.add(key);
@@ -335,7 +356,8 @@ class SchemaPreparation {
     ) {
       throw invalidSchema();
     }
-    if (!item.checksSchema) return;
+    if (!item.checksSchema || this.#checked.has(object)) return;
+    this.#checked.add(object);
     if (
       !this.#metaValidator.isValid(
         item.contents,

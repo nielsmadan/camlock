@@ -270,10 +270,11 @@ def verify_key(http_client: httpx.Client | None, api_key: str) -> None:
 
 def key_status(http_client: httpx.Client | None, api_key: str) -> KeyStatus:
     data = _regular_key_data(http_client, api_key, parse_float=float)
+    unlimited = "limit" in data and data["limit"] is None
     return KeyStatus(
         provider=Provider.OPENROUTER,
         limit=_nonnegative_float(data.get("limit")),
-        remaining=_remaining(data.get("limit_remaining")),
+        remaining=None if unlimited else _remaining(data.get("limit_remaining")),
         limit_reset=_nonblank_string(data.get("limit_reset")),
         usage=_nonnegative_float(data.get("usage")),
         expires_at=_nonblank_string(data.get("expires_at")),
@@ -389,7 +390,9 @@ def model_info(
         response = error
     if isinstance(response, CamlockError):
         if response.status_code == 404:
-            raise CamlockError(ErrorCode.INVALID_TASK, status_code=404)
+            raise CamlockError(
+                ErrorCode.INVALID_TASK, status_code=404, retry_after=response.retry_after
+            )
         raise response
     result, status = response
     data = result.get("data")

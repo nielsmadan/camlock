@@ -11,7 +11,6 @@ import {
   decodeBase64,
   hasIdentityContentEncoding,
   littleEndianFloat32s,
-  MAX_RESPONSE_BODY_BYTES,
   MAX_TIMER_DELAY_MS,
   parseRetryAfter,
   percentEncodePath,
@@ -21,9 +20,10 @@ import {
   type HttpRequest,
 } from '../src/internal/http.js';
 import { OpenRouter, type OpenRouterCall } from '../src/internal/openrouter.js';
-import { prepareSchema } from '../src/internal/schema/index.js';
+import { prepareSchema, STANDARD_LIMITS } from '../src/internal/schema/index.js';
 
 const encoder = new TextEncoder();
+const BODY_LIMIT_BYTES = 16 * 1024 * 1024;
 
 interface StreamControl {
   readonly stream: ReadableStreamLike;
@@ -223,15 +223,15 @@ describe('sendHttp', () => {
 
   it('accepts exactly 16 MiB and rejects one more byte, cancelling the stream', async () => {
     const exact = fakeResponse({
-      body: [new Uint8Array(MAX_RESPONSE_BODY_BYTES - 1), new Uint8Array(1)],
+      body: [new Uint8Array(BODY_LIMIT_BYTES - 1), new Uint8Array(1)],
     });
     const accepted = await sendHttp(request(respondWith(exact.response)));
     expect(accepted.failure).toBeNull();
-    expect(accepted.body?.byteLength).toBe(MAX_RESPONSE_BODY_BYTES);
+    expect(accepted.body?.byteLength).toBe(BODY_LIMIT_BYTES);
     expect(exact.control?.cancelled()).toBe(false);
 
     const over = fakeResponse({
-      body: [new Uint8Array(MAX_RESPONSE_BODY_BYTES), new Uint8Array(1), 'hang'],
+      body: [new Uint8Array(BODY_LIMIT_BYTES), new Uint8Array(1), 'hang'],
     });
     const rejected = await sendHttp(request(respondWith(over.response)));
     expect(rejected.failure).toBe(ErrorCode.INVALID_RESPONSE);
@@ -241,7 +241,7 @@ describe('sendHttp', () => {
 
   it('rejects an oversized Content-Length before reading', async () => {
     const declared = fakeResponse({
-      headers: { 'Content-Length': String(MAX_RESPONSE_BODY_BYTES + 1) },
+      headers: { 'Content-Length': String(BODY_LIMIT_BYTES + 1) },
       body: ['hang'],
     });
     const rejected = await sendHttp(request(respondWith(declared.response)));
@@ -255,11 +255,61 @@ describe('sendHttp', () => {
     expect(new TextDecoder().decode(accepted.body ?? new Uint8Array())).toBe('{"a":1}');
     const large = fakeResponse({
       body: null,
-      buffer: new ArrayBuffer(MAX_RESPONSE_BODY_BYTES + 1),
+      buffer: new ArrayBuffer(BODY_LIMIT_BYTES + 1),
     });
     expect((await sendHttp(request(respondWith(large.response)))).failure).toBe(
       ErrorCode.INVALID_RESPONSE,
     );
+  });
+
+  it('owns bytes returned by a stream-only adapter that reuses its buffer', async () => {
+    const scratch = new Uint8Array(2);
+    const chunks = ['ab', 'cd'].values();
+    const adapter: ResponseLike = {
+      status: 200,
+      headers: new Headers(),
+      body: {
+        getReader: () => ({
+          read: () => {
+            const chunk = chunks.next();
+            if (chunk.done) return Promise.resolve({ done: true });
+            scratch.set(encoder.encode(chunk.value));
+            return Promise.resolve({ done: false, value: scratch });
+          },
+        }),
+      },
+    };
+    const response = await sendHttp(request(respondWith(adapter)));
+    expect(new TextDecoder().decode(response.body ?? undefined)).toBe('abcd');
+  });
+
+  it('releases the native reader after a successful read', async () => {
+    const response = new Response('{}');
+    const body = response.body;
+    expect(body).toBeInstanceOf(ReadableStream);
+    expect((await sendHttp(request(respondWith(response)))).failure).toBeNull();
+    expect(body?.locked).toBe(false);
+  });
+
+  it('classifies a malformed response and catches a throwing body getter', async () => {
+    const headers = new Headers();
+    const missingBody = { status: 200, headers } as never;
+    const unreadable: ResponseLike = {
+      status: 200,
+      headers,
+      get body(): never {
+        throw new Error('synthetic adapter failure');
+      },
+      arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)),
+    };
+    expect(await sendHttp(request(respondWith(missingBody)))).toMatchObject({
+      status: 200,
+      failure: ErrorCode.INVALID_RESPONSE,
+    });
+    expect(await sendHttp(request(respondWith(unreadable)))).toMatchObject({
+      status: 200,
+      failure: ErrorCode.NETWORK_ERROR,
+    });
   });
 
   it('rejects non-identity Content-Encoding and cancels the body', async () => {
@@ -300,6 +350,7 @@ describe('sendHttp', () => {
   });
 
   it('restarts the timer for each phase', async () => {
+    vi.useFakeTimers();
     const chunk = encoder.encode(' ');
     const slow = fakeResponse({
       body: [
@@ -309,7 +360,9 @@ describe('sendHttp', () => {
         encoder.encode('{}'),
       ],
     });
-    const response = await sendHttp(request(respondWith(slow.response), { timeout: 0.08 }));
+    const pending = sendHttp(request(respondWith(slow.response), { timeout: 0.08 }));
+    await vi.advanceTimersByTimeAsync(120);
+    const response = await pending;
     expect(response.failure).toBeNull();
     expect(new TextDecoder().decode(response.body ?? new Uint8Array())).toBe('   {}');
   });
@@ -375,15 +428,58 @@ describe('sendHttp', () => {
   it('rethrows an abort during the body read even for error statuses', async () => {
     const tracking = trackingSignal();
     const reason = new Error('caller stop');
+    let readStarted = (): void => undefined;
+    const reading = new Promise<void>((resolve) => {
+      readStarted = resolve;
+    });
+    const cleanup: string[] = [];
+    const response: ResponseLike = {
+      status: 429,
+      headers: new Headers(),
+      body: {
+        getReader: () => ({
+          read: () => {
+            readStarted();
+            return new Promise(() => undefined);
+          },
+          releaseLock: () => {
+            cleanup.push('release');
+          },
+        }),
+        cancel: () => {
+          cleanup.push('cancel');
+          return Promise.resolve();
+        },
+      },
+    };
     const pending = sendHttp(
-      request(respondWith(fakeResponse({ status: 429, body: ['hang'] }).response), {
+      request(respondWith(response), {
         signal: tracking.signal,
       }),
     );
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    await reading;
     tracking.abort(reason);
     await expect(pending).rejects.toBe(reason);
     expect(tracking.listeners()).toBe(0);
+    expect(cleanup).toEqual(['release', 'cancel']);
+  });
+
+  it('preserves cancellation that arrives just after the body is read', async () => {
+    const controller = new AbortController();
+    const reason = new Error('caller stop');
+    const response: ResponseLike = {
+      status: 200,
+      headers: new Headers(),
+      body: {
+        getReader: () => ({
+          read: () => Promise.resolve({ done: true }),
+          releaseLock: () => queueMicrotask(() => controller.abort(reason)),
+        }),
+      },
+    };
+    await expect(
+      sendHttp(request(respondWith(response), { signal: controller.signal })),
+    ).rejects.toBe(reason);
   });
 
   it('removes its listener after a successful request', async () => {
@@ -562,6 +658,35 @@ describe('OpenRouter.request', () => {
 });
 
 describe('OpenRouter operations', () => {
+  it('isolates an item work timeout while the batch page clock has time left', async () => {
+    const body = (values: number[]) => ({
+      status_code: 200,
+      body: {
+        model: 'example/model',
+        choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ values }) } }],
+      },
+    });
+    const response = new Response(
+      JSON.stringify({
+        data: [
+          { custom_id: 'busy', response: body(Array.from({ length: 60 }, (_, index) => index)) },
+          { custom_id: 'ready', response: body([1]) },
+        ],
+        has_more: false,
+      }),
+    );
+    const router = new OpenRouter({
+      fetch: respondWith(response),
+      limits: { ...STANDARD_LIMITS, maxSteps: 25, now: () => 0 },
+    });
+    const schema = prepareSchema({ type: 'object', properties: { values: { items: true } } });
+    const page = await router.batchResults('key', 'batch', schema, 1, { cursor: null, limit: 10 });
+    expect(page.results).toMatchObject([
+      { id: 'busy', completion: null, error: 'timeout', statusCode: 200 },
+      { id: 'ready', completion: { parsed: { values: [1] } }, error: null, statusCode: 200 },
+    ]);
+  });
+
   it('serializes submitBatch with endpoint, model, requests order', async () => {
     const fetchFn = respondWith(
       fakeResponse({ body: json({ id: 'batch-1', status: 'validating' }) }).response,
@@ -649,6 +774,12 @@ describe('OpenRouter operations', () => {
     const info = await new OpenRouter({ fetch: catalog }).modelInfo('example/model', 5, 'standard');
     expect(info.contextLength).toBeNull();
     expect([...info.requestKinds]).toEqual(['rerank']);
+    expect(Reflect.get(info.requestKinds, 'clear')).toBeUndefined();
+    const union: unknown = Reflect.get(info.requestKinds, 'union');
+    if (typeof union !== 'function') throw new Error('expected native Set union');
+    expect(Reflect.apply(union, info.requestKinds, [new Set(['completion'])])).toEqual(
+      new Set(['rerank', 'completion']),
+    );
   });
 
   it('decodes base64 embeddings in index order', async () => {

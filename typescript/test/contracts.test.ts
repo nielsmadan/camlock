@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  buildTaskRegistry,
   CamlockError,
+  Client,
   ErrorCode,
   ModelLevel,
   Privacy,
@@ -252,7 +252,7 @@ describe('Task', () => {
   it('rejects blank names and bad models', () => {
     expect(codeOf(() => new Task('  \u3000', ModelLevel.SMALL))).toBe('invalid_task');
     expect(codeOf(() => new Task('\ufeff', ModelLevel.SMALL))).toBe('no error');
-    expect(codeOf(() => new Task('t', {}))).toBe('invalid_task');
+    expect(codeOf(() => new Task('t', {} as never))).toBe('invalid_task');
     expect(codeOf(() => new Task('t', { openrouter: 'small' }))).toBe('invalid_task');
     expect(codeOf(() => new Task('t', { openrouter: ' ' }))).toBe('invalid_task');
     expect(codeOf(() => new Task('t', { other: 'x/y' } as never))).toBe('invalid_task');
@@ -276,16 +276,15 @@ describe('Task', () => {
   });
 });
 
-describe('buildTaskRegistry', () => {
+describe('client task registry', () => {
   it('rejects duplicates including prototype names', () => {
     const a = new Task('__proto__', ModelLevel.SMALL);
-    expect(buildTaskRegistry([a, new Task('constructor', ModelLevel.SMALL)]).size).toBe(2);
-    expect(buildTaskRegistry([a]).get('__proto__')).toBe(a);
-    expect(codeOf(() => buildTaskRegistry([a, new Task('__proto__', ModelLevel.LARGE)]))).toBe(
+    expect(new Client([a, new Task('constructor', ModelLevel.SMALL)])).toBeInstanceOf(Client);
+    expect(codeOf(() => new Client([a, new Task('__proto__', ModelLevel.LARGE)]))).toBe(
       'invalid_task',
     );
-    expect(codeOf(() => buildTaskRegistry([{ name: 'toString' } as Task]))).toBe('invalid_task');
-    expect(codeOf(() => buildTaskRegistry(null as never))).toBe('invalid_task');
+    expect(codeOf(() => new Client([{ name: 'toString' } as Task]))).toBe('invalid_task');
+    expect(codeOf(() => new Client(null as never))).toBe('invalid_task');
   });
 });
 

@@ -8,13 +8,8 @@ import {
 } from '../json.js';
 import type { ValidationBudget } from '../regex/budget.js';
 import { compileRegex, type RegexEngine } from '../regex/engine.js';
-import {
-  invalidSchema,
-  subresourceBase,
-  type DynamicScope,
-  type SchemaRegistry,
-} from './registry.js';
-import { countCodePoints, decimalOf, schemaValuesEqual, shallowSchemaHash } from './values.js';
+import { invalidSchema, subresourceBase, type SchemaRegistry } from './registry.js';
+import { countCodePoints, decimalOf, schemaValueKey, schemaValuesEqual } from './values.js';
 
 type DecimalComparison = (actual: ExactDecimal, limit: ExactDecimal) => boolean;
 
@@ -39,7 +34,7 @@ export class SchemaAnnotations {
 class SchemaContext {
   constructor(
     readonly base: string,
-    readonly scope: DynamicScope | null,
+    readonly scope: readonly string[],
   ) {}
 
   entering(schema: StrictJsonValue): SchemaContext {
@@ -52,6 +47,7 @@ interface KeywordFrame {
   readonly schema: StrictJsonObject;
   readonly context: SchemaContext;
   readonly collect: boolean;
+  readonly patternedProperties: Set<string> | null;
 }
 
 type KeywordRule = (
@@ -168,7 +164,7 @@ export class SchemaEvaluator {
   readonly assertsRegexFormat: boolean;
   readonly #maxDepth: number;
   #depth = 0;
-  #evaluations = 0;
+  #workSinceCheck = 0;
 
   constructor(options: SchemaEvaluatorOptions) {
     this.registry = options.registry;
@@ -180,7 +176,18 @@ export class SchemaEvaluator {
 
   isValid(instance: StrictJsonValue, schema: StrictJsonValue, base: string): boolean {
     this.budget.check();
-    return this.evaluate(instance, schema, new SchemaContext(base, null), false) !== null;
+    const valid = this.evaluate(instance, schema, new SchemaContext(base, []), false) !== null;
+    this.budget.check();
+    return valid;
+  }
+
+  work(steps = 1): void {
+    this.budget.record(steps);
+    this.#workSinceCheck += steps;
+    if (this.#workSinceCheck >= BUDGET_INTERVAL) {
+      this.#workSinceCheck = 0;
+      this.budget.check();
+    }
   }
 
   evaluate(
@@ -189,13 +196,12 @@ export class SchemaEvaluator {
     context: SchemaContext,
     collect: boolean,
   ): SchemaAnnotations | null {
+    this.work();
     if (typeof schema === 'boolean') return schema ? new SchemaAnnotations() : null;
     if (!isStrictJsonObject(schema)) throw invalidSchema();
     this.#depth += 1;
     try {
       if (this.#depth > this.#maxDepth) throw invalidSchema();
-      this.#evaluations += 1;
-      if (this.#evaluations % BUDGET_INTERVAL === 0) this.budget.check();
       return this.#evaluateObject(instance, schema, context, collect);
     } finally {
       this.#depth -= 1;
@@ -211,9 +217,19 @@ export class SchemaEvaluator {
     return this.evaluate(instance, schema, frame.context.entering(schema), collect);
   }
 
-  follow(reference: StrictJsonValue, frame: KeywordFrame, annotations: SchemaAnnotations): boolean {
+  follow(
+    reference: StrictJsonValue,
+    frame: KeywordFrame,
+    annotations: SchemaAnnotations,
+    isDynamic: boolean,
+  ): boolean {
     if (typeof reference !== 'string') throw invalidSchema();
-    const resolved = this.registry.lookup(reference, frame.context.base, frame.context.scope);
+    const resolved = this.registry.lookup(
+      reference,
+      frame.context.base,
+      frame.context.scope,
+      isDynamic,
+    );
     const context = new SchemaContext(resolved.base, resolved.scope);
     const result = this.evaluate(frame.instance, resolved.contents, context, frame.collect);
     if (result === null) return false;
@@ -231,11 +247,28 @@ export class SchemaEvaluator {
     const unevaluatedProperties = schema.entries.get('unevaluatedProperties');
     const needsAnnotations =
       collect || unevaluatedItems !== undefined || unevaluatedProperties !== undefined;
-    const frame: KeywordFrame = { instance, schema, context, collect: needsAnnotations };
+    const additionalProperties = schema.entries.get('additionalProperties');
+    const frame: KeywordFrame = {
+      instance,
+      schema,
+      context,
+      collect: needsAnnotations,
+      patternedProperties:
+        additionalProperties !== undefined && schema.entries.has('patternProperties')
+          ? new Set()
+          : null,
+    };
     const annotations = new SchemaAnnotations();
     for (const [key, value] of schema.entries) {
+      this.work();
       const rule = KEYWORD_RULES.get(key);
       if (rule !== undefined && !rule(this, frame, value, annotations)) return null;
+    }
+    if (
+      additionalProperties !== undefined &&
+      !this.applyAdditionalProperties(frame, additionalProperties, annotations)
+    ) {
+      return null;
     }
     if (
       unevaluatedItems !== undefined &&
@@ -261,7 +294,11 @@ export class SchemaEvaluator {
   }
 
   applyEnum(frame: KeywordFrame, value: StrictJsonValue): boolean {
-    return schemaArray(value).some((item) => schemaValuesEqual(item, frame.instance));
+    return schemaArray(value).some((item) => this.valuesEqual(item, frame.instance));
+  }
+
+  valuesEqual(left: StrictJsonValue, right: StrictJsonValue): boolean {
+    return schemaValuesEqual(left, right, this.budget);
   }
 
   applyNumber(frame: KeywordFrame, value: StrictJsonValue, holds: DecimalComparison): boolean {
@@ -273,6 +310,7 @@ export class SchemaEvaluator {
 
   applyLength(frame: KeywordFrame, value: StrictJsonValue, holds: DecimalComparison): boolean {
     if (typeof frame.instance !== 'string') return true;
+    this.work(frame.instance.length);
     return holds(integer(countCodePoints(frame.instance)), schemaDecimal(value));
   }
 
@@ -306,20 +344,12 @@ export class SchemaEvaluator {
   applyUniqueItems(frame: KeywordFrame, value: StrictJsonValue): boolean {
     const items = frame.instance;
     if (value !== true || !isStrictJsonArray(items)) return true;
-    const buckets = new Map<number, number[]>();
-    for (const [index, item] of items.entries()) {
-      if (index % 256 === 0) this.budget.check();
-      const key = shallowSchemaHash(item);
-      const bucket = buckets.get(key);
-      if (bucket === undefined) {
-        buckets.set(key, [index]);
-        continue;
-      }
-      for (const [position, earlier] of bucket.entries()) {
-        if (position % 256 === 0) this.budget.check();
-        if (schemaValuesEqual(items[earlier] ?? null, item)) return false;
-      }
-      bucket.push(index);
+    const seen = new Set<string>();
+    const accountWork = (steps: number): void => this.work(steps);
+    for (const item of items) {
+      const key = schemaValueKey(item, accountWork);
+      if (seen.has(key)) return false;
+      seen.add(key);
     }
     return true;
   }
@@ -382,6 +412,7 @@ export class SchemaEvaluator {
     const object = frame.instance;
     if (!isStrictJsonObject(object)) return true;
     for (const [key, schema] of schemaObject(value).entries) {
+      this.work();
       const member = object.entries.get(key);
       if (member === undefined) continue;
       if (this.descend(member, schema, frame) === null) return false;
@@ -403,6 +434,7 @@ export class SchemaEvaluator {
         if (!regex.search(key, this.budget)) continue;
         if (this.descend(member, schema, frame) === null) return false;
         annotations.properties.add(key);
+        frame.patternedProperties?.add(key);
       }
     }
     return true;
@@ -417,16 +449,10 @@ export class SchemaEvaluator {
     if (!isStrictJsonObject(object)) return true;
     const properties = frame.schema.entries.get('properties');
     const named = properties === undefined ? null : schemaObject(properties);
-    const patternProperties = frame.schema.entries.get('patternProperties');
-    const patterns =
-      patternProperties === undefined
-        ? []
-        : [...schemaObject(patternProperties).entries.keys()].map((pattern) =>
-            this.regexes.regex(pattern),
-          );
     for (const [key, member] of object.entries) {
+      this.work();
       if (named?.entries.has(key) === true) continue;
-      if (patterns.some((regex) => regex.search(key, this.budget))) continue;
+      if (frame.patternedProperties?.has(key) === true) continue;
       if (this.descend(member, value, frame) === null) return false;
       annotations.properties.add(key);
     }
@@ -445,6 +471,7 @@ export class SchemaEvaluator {
   applyRequired(frame: KeywordFrame, value: StrictJsonValue): boolean {
     const object = frame.instance;
     if (!isStrictJsonObject(object)) return true;
+    this.work(schemaArray(value).length);
     return schemaStrings(value).every((name) => object.entries.has(name));
   }
 
@@ -452,7 +479,9 @@ export class SchemaEvaluator {
     const object = frame.instance;
     if (!isStrictJsonObject(object)) return true;
     for (const [key, names] of schemaObject(value).entries) {
+      this.work();
       if (!object.entries.has(key)) continue;
+      this.work(schemaArray(names).length);
       if (!schemaStrings(names).every((name) => object.entries.has(name))) return false;
     }
     return true;
@@ -560,11 +589,11 @@ export class SchemaEvaluator {
 }
 
 const KEYWORD_RULES: ReadonlyMap<string, KeywordRule> = new Map<string, KeywordRule>([
-  ['$ref', (e, f, v, a) => e.follow(v, f, a)],
-  ['$dynamicRef', (e, f, v, a) => e.follow(v, f, a)],
+  ['$ref', (e, f, v, a) => e.follow(v, f, a, false)],
+  ['$dynamicRef', (e, f, v, a) => e.follow(v, f, a, true)],
   ['type', (e, f, v) => e.applyType(f, v)],
   ['enum', (e, f, v) => e.applyEnum(f, v)],
-  ['const', (_e, f, v) => schemaValuesEqual(f.instance, v)],
+  ['const', (e, f, v) => e.valuesEqual(f.instance, v)],
   ['multipleOf', (e, f, v) => e.applyNumber(f, v, (x, y) => x.isMultipleOf(y))],
   ['minimum', (e, f, v) => e.applyNumber(f, v, (x, y) => x.compare(y) >= 0)],
   ['maximum', (e, f, v) => e.applyNumber(f, v, (x, y) => x.compare(y) <= 0)],
@@ -582,7 +611,6 @@ const KEYWORD_RULES: ReadonlyMap<string, KeywordRule> = new Map<string, KeywordR
   ['contains', (e, f, v, a) => e.applyContains(f, v, a)],
   ['properties', (e, f, v, a) => e.applyProperties(f, v, a)],
   ['patternProperties', (e, f, v, a) => e.applyPatternProperties(f, v, a)],
-  ['additionalProperties', (e, f, v, a) => e.applyAdditionalProperties(f, v, a)],
   ['propertyNames', (e, f, v) => e.applyPropertyNames(f, v)],
   ['required', (e, f, v) => e.applyRequired(f, v)],
   ['minProperties', (e, f, v) => e.applyPropertyCount(f, v, (x, y) => x.compare(y) >= 0)],

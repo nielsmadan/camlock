@@ -17,10 +17,11 @@ extension OpenRouter {
 
     func keyStatus(_ apiKey: String) async throws -> KeyStatus {
         let data = try await regularKeyData(apiKey, floatMode: .overflowToInfinity)
+        let remaining = data["limit"] == .null ? nil : finiteFloat(data["limit_remaining"]).map { max($0, 0) }
         return KeyStatus(
             provider: .openrouter,
             limit: nonnegativeFloat(data["limit"]),
-            remaining: finiteFloat(data["limit_remaining"]).map { max($0, 0) },
+            remaining: remaining,
             limitReset: nonblankString(data["limit_reset"]),
             usage: nonnegativeFloat(data["usage"]),
             expiresAt: nonblankString(data["expires_at"]),
@@ -50,7 +51,7 @@ extension OpenRouter {
         do {
             result = try await request(apiKey: nil, method: .get, path: "v1/model/\(model)", timeout: timeout)
         } catch let error as CamlockError where error.statusCode == 404 {
-            throw CamlockError(.invalidTask, statusCode: 404)
+            throw CamlockError(.invalidTask, statusCode: 404, retryAfter: error.retryAfter)
         }
         guard case let .object(data)? = result.object["data"], let modelID = nonblankString(data["id"]) else {
             throw CamlockError(.invalidResponse, statusCode: result.status)

@@ -485,11 +485,20 @@ up to 16 MiB with identity encoding.
 
 ## TypeScript
 
-The TypeScript package follows this contract and runs every fixture. Its `pattern` dialect is the
-same ECMA-262 subset as Swift's. Prices stay exact decimal strings (`ExactDecimal`), not
-numbers. Over browser `fetch` it cannot set `Accept-Encoding`, so a response with a
-non-identity `Content-Encoding` is `invalid_response`; `Retry-After` is read only when the
-response exposes it; and `timeout` applies to the headers and to each body read.
+The TypeScript package runs the shared fixtures. The `integral_float_max_output_tokens` case
+is allowlisted because JavaScript represents integral floats and integers with the same
+number value. Its `pattern` dialect is the same ECMA-262 subset as Swift's, and prices stay
+exact decimal strings.
+
+Structured output validates JSON numbers exactly. Completion text keeps the original numeric
+literals. Parsed values use finite JavaScript numbers and follow their precision limits.
+Schema validation applies a finite work budget to each completion and the page timeout to
+batch results when a schema is supplied.
+
+Browser Fetch controls the `Accept-Encoding` request header. A successful response with a
+visible non-identity `Content-Encoding` raises `invalid_response`. Camlock reads
+`Retry-After` when the response exposes it. The `timeout` applies separately to response
+headers and each body read.
 
 ## Conformance fixtures
 

@@ -10,6 +10,7 @@ import {
   type BatchRequest,
   type ErrorCode,
   type JSONObject,
+  type ListModelsOptions,
   type Message,
   type ModelInfo,
   type Privacy,
@@ -331,7 +332,10 @@ export const openRouterDrivers: Readonly<Record<string, FixtureDriver>> = {
       () => client.modelInfo(Provider.OPENROUTER, 'catalog'),
       (info) => {
         const expected = required(obj(member(item, 'expected')), 'expected');
-        expect(info, caseName(item)).toEqual(catalogInfo(expected));
+        const model = info as ModelInfo;
+        expect({ ...model, requestKinds: new Set(model.requestKinds) }, caseName(item)).toEqual(
+          catalogInfo(expected),
+        );
       },
     );
     checkCatalogRequests(mock, item, {
@@ -343,7 +347,7 @@ export const openRouterDrivers: Readonly<Record<string, FixtureDriver>> = {
   model_list_responses: async (item) => {
     const args = required(obj(member(item, 'arguments')), 'arguments');
     const kind = required(str(member(args, 'kind')), 'kind') as RequestKind;
-    const privacy = (str(member(args, 'privacy')) ?? 'standard') as Privacy;
+    const privacy = (str(member(args, 'privacy')) ?? 'standard') as ListModelsOptions['privacy'];
     const mock = catalogFetch(item);
     const client = new Client([], {
       keyStore: new RecordingStore(null, true),
@@ -357,7 +361,11 @@ export const openRouterDrivers: Readonly<Record<string, FixtureDriver>> = {
         const expected = required(arr(member(item, 'expected')), 'expected').map((entry) =>
           catalogInfo(required(obj(entry), 'expected model')),
         );
-        expect(models, caseName(item)).toEqual(expected);
+        const actual = (models as readonly ModelInfo[]).map((model) => ({
+          ...model,
+          requestKinds: new Set(model.requestKinds),
+        }));
+        expect(actual, caseName(item)).toEqual(expected);
       },
     );
     checkCatalogRequests(mock, item, {

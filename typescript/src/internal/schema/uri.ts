@@ -190,5 +190,5 @@ export function unescapePointerSegment(segment: string): string {
 }
 
 export function pointerArrayIndex(segment: string): number | null {
-  return /^[0-9]+$/.test(segment) ? Number(segment) : null;
+  return /^(?:0|[1-9][0-9]*)$/.test(segment) ? Number(segment) : null;
 }

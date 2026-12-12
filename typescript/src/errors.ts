@@ -1,4 +1,4 @@
-export const ErrorCode = {
+export const ErrorCode = /* @__PURE__ */ Object.freeze({
   INVALID_SETTINGS: 'invalid_settings',
   INVALID_TASK: 'invalid_task',
   UNKNOWN_TASK: 'unknown_task',
@@ -24,7 +24,7 @@ export const ErrorCode = {
   BATCH_NOT_FOUND: 'batch_not_found',
   BATCH_NOT_READY: 'batch_not_ready',
   BATCH_EXPIRED: 'batch_expired',
-} as const;
+} as const);
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];
 
 const MESSAGES: ReadonlyMap<ErrorCode, string> = new Map<ErrorCode, string>([

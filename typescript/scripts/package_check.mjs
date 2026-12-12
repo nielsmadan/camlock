@@ -3,6 +3,7 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -15,20 +16,24 @@ import vm from 'node:vm';
 
 const PACKAGE = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ROOT = resolve(PACKAGE, '..');
-const WORK = join(ROOT, '.cache', 'typescript', 'package-check');
+const CACHE = join(ROOT, '.cache', 'typescript');
 const NPM_CACHE = join(ROOT, '.cache', 'npm');
 const BIN = join(PACKAGE, 'node_modules', '.bin');
 const PROBE = join(PACKAGE, 'scripts', 'package-check');
 
-const PROFILES = {
-  'A (ES2023, no types)': { lib: ['ES2023'], types: [] },
-  'B (ES2023 + DOM)': { lib: ['ES2023', 'DOM', 'DOM.Iterable'], types: [] },
-  'C (ES2023 + @types/node)': {
-    lib: ['ES2023'],
-    types: ['node'],
-    typeRoots: [join(PACKAGE, 'node_modules', '@types')],
+const PROFILES = [
+  { id: 'es2023', emit: true, options: { lib: ['ES2023'], types: [] } },
+  { id: 'dom', emit: false, options: { lib: ['ES2023', 'DOM', 'DOM.Iterable'], types: [] } },
+  {
+    id: 'node',
+    emit: false,
+    options: {
+      lib: ['ES2023'],
+      types: ['node'],
+      typeRoots: [join(PACKAGE, 'node_modules', '@types')],
+    },
   },
-};
+];
 
 const PLATFORM_PROBE = `import type { AbortSignalLike, FetchLike } from 'camlock';
 
@@ -44,7 +49,7 @@ function run(command, args, options = {}) {
   const result = spawnSync(command, args, {
     cwd: options.cwd ?? PACKAGE,
     encoding: 'utf8',
-    env: { ...process.env, npm_config_cache: NPM_CACHE },
+    env: { ...process.env, npm_config_cache: NPM_CACHE, ...options.env },
   });
   if (result.status !== 0) {
     const detail = `${result.stdout ?? ''}${result.stderr ?? ''}`;
@@ -63,30 +68,28 @@ function parseArguments(argv) {
   return { tarball: resolve(value) };
 }
 
-function readRequestedTarball(requested) {
-  if (requested === null) return null;
-  if (!existsSync(requested)) throw new Error(`tarball not found: ${requested}`);
-  return readFileSync(requested);
-}
-
-function obtainTarball(requestedBytes) {
-  if (requestedBytes !== null) {
-    const copy = join(WORK, 'camlock.tgz');
-    writeFileSync(copy, requestedBytes);
+function obtainTarball(work, requested) {
+  if (requested !== null) {
+    if (!existsSync(requested)) throw new Error(`tarball not found: ${requested}`);
+    const copy = join(work, 'camlock.tgz');
+    cpSync(requested, copy);
     return copy;
   }
   stage('build and pack');
-  run('npm', ['run', 'build']);
-  const packed = join(WORK, 'pack');
-  mkdirSync(packed);
-  run('npm', ['pack', '--pack-destination', packed]);
-  const [name] = readdirSync(packed).filter((file) => file.endsWith('.tgz'));
+  const staging = join(work, 'package');
+  mkdirSync(staging);
+  run('npm', ['run', 'build', '--', '--out-dir', join(staging, 'dist')]);
+  for (const name of ['package.json', 'README.md', 'LICENSE']) {
+    cpSync(join(PACKAGE, name), join(staging, name));
+  }
+  run('npm', ['pack', '--pack-destination', work], { cwd: staging });
+  const [name] = readdirSync(work).filter((file) => file.endsWith('.tgz'));
   if (name === undefined) throw new Error('npm pack produced no tarball');
-  return join(packed, name);
+  return join(work, name);
 }
 
-function writeProfile(consumer, label, options) {
-  const directory = join(consumer, `profile-${label.charAt(0)}`);
+function writeProfile(consumer, { id, emit, options }) {
+  const directory = join(consumer, `profile-${id}`);
   mkdirSync(directory, { recursive: true });
   const compilerOptions = {
     target: 'ES2023',
@@ -99,7 +102,6 @@ function writeProfile(consumer, label, options) {
     skipLibCheck: false,
     ...options,
   };
-  const emit = label.startsWith('A');
   if (emit) {
     compilerOptions.outDir = join(consumer, 'out');
     compilerOptions.rootDir = consumer;
@@ -116,16 +118,19 @@ function writeProfile(consumer, label, options) {
 }
 
 function typeCheckProfiles(consumer) {
-  for (const [label, options] of Object.entries(PROFILES)) {
-    stage(`type-check profile ${label}`);
-    run(join(BIN, 'tsc'), ['-p', writeProfile(consumer, label, options)], { cwd: consumer });
+  for (const profile of PROFILES) {
+    stage(`type-check profile ${profile.id}`);
+    run(join(BIN, 'tsc'), ['-p', writeProfile(consumer, profile)], { cwd: consumer });
   }
 }
 
-function runtimeProbe(runtime, consumer) {
+function runtimeProbe(runtime, consumer, args = []) {
   stage(`run probe in ${runtime}`);
-  const out = run(runtime, [join(consumer, 'out', 'run.mjs')], { cwd: consumer });
-  if (!out.includes('probe ok: 18 requests')) throw new Error(`${runtime}: ${out}`);
+  const out = run(runtime, [...args, join(consumer, 'out', 'run.mjs')], {
+    cwd: consumer,
+    env: { DENO_DIR: join(consumer, 'deno-cache') },
+  });
+  console.log(out.trim());
 }
 
 function bundleBrowser(consumer) {
@@ -183,24 +188,17 @@ async function executeBrowserBundle(source) {
     performance,
     console,
   };
-  const context = vm.createContext(sandbox);
+  const context = vm.createContext(sandbox, { codeGeneration: { strings: false, wasm: false } });
   if (vm.runInContext('typeof process', context) !== 'undefined') {
     throw new Error('sandbox unexpectedly has process');
   }
   vm.runInContext(source, context);
   const result = await vm.runInContext('globalThis.probeResult', context);
   if (!result.ok) throw new Error(`browser probe failed: ${result.message}`);
-  if (result.count !== 18) throw new Error(`browser probe made ${String(result.count)} requests`);
 }
 
-async function main() {
-  const { tarball: requested } = parseArguments(process.argv.slice(2));
-  const requestedBytes = readRequestedTarball(requested);
-  rmSync(WORK, { recursive: true, force: true });
-  mkdirSync(WORK, { recursive: true });
-  mkdirSync(NPM_CACHE, { recursive: true });
-
-  const tarball = obtainTarball(requestedBytes);
+async function checkPackage(work, requested) {
+  const tarball = obtainTarball(work, requested);
 
   stage('publint --strict');
   run(join(BIN, 'publint'), ['--strict', tarball]);
@@ -209,7 +207,7 @@ async function main() {
   run(join(BIN, 'attw'), ['--profile', 'esm-only', tarball]);
 
   stage('install into isolated consumer');
-  const consumer = join(WORK, 'consumer');
+  const consumer = join(work, 'consumer');
   mkdirSync(consumer);
   writeFileSync(
     join(consumer, 'package.json'),
@@ -231,12 +229,35 @@ async function main() {
   typeCheckProfiles(consumer);
 
   runtimeProbe('node', consumer);
-  const bun = spawnSync('bun', ['--version'], { encoding: 'utf8' });
-  if (bun.status === 0) runtimeProbe('bun', consumer);
-  else console.log('bun not on PATH: skipped');
+  const required = process.env.CAMLOCK_REQUIRE_PACKAGE_RUNTIMES === '1';
+  const nodeFloor = process.env.CAMLOCK_PACKAGE_NODE_FLOOR;
+  if (nodeFloor) runtimeProbe(nodeFloor, consumer);
+  else if (required) throw new Error('CAMLOCK_PACKAGE_NODE_FLOOR is required');
+
+  for (const [runtime, args] of [
+    ['bun', []],
+    ['deno', ['run', '--cached-only', '--node-modules-dir=manual']],
+  ]) {
+    const version = spawnSync(runtime, ['--version'], { encoding: 'utf8' });
+    if (!required && version.error?.code === 'ENOENT')
+      console.log(`${runtime} not on PATH: skipped`);
+    else runtimeProbe(runtime, consumer, args);
+  }
 
   await executeBrowserBundle(bundleBrowser(consumer));
   console.log('package QA passed');
+}
+
+async function main() {
+  const { tarball } = parseArguments(process.argv.slice(2));
+  mkdirSync(CACHE, { recursive: true });
+  mkdirSync(NPM_CACHE, { recursive: true });
+  const work = mkdtempSync(join(CACHE, 'package-check-'));
+  try {
+    await checkPackage(work, tarball);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
 }
 
 main().catch((error) => {

@@ -4,12 +4,13 @@ import {
   isStrictJsonNumber,
   isStrictJsonObject,
   MAX_INTEGER_DIGITS,
+  serializeStrictJson,
   type StrictJsonNumber,
   type StrictJsonValue,
 } from '../json.js';
+import type { ValidationBudget } from '../regex/budget.js';
 
 const NUMBER_LEXEME = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$/;
-const MAX_SCHEMA_HASH_DEPTH = 6;
 
 export function decimalOf(number: StrictJsonNumber): ExactDecimal | null {
   try {
@@ -38,9 +39,17 @@ function numbersEqual(left: StrictJsonNumber, right: StrictJsonNumber): boolean 
   return leftDecimal !== null && rightDecimal !== null && leftDecimal.equals(rightDecimal);
 }
 
-export function schemaValuesEqual(left: StrictJsonValue, right: StrictJsonValue): boolean {
+export function schemaValuesEqual(
+  left: StrictJsonValue,
+  right: StrictJsonValue,
+  budget?: ValidationBudget,
+): boolean {
   const pending: [StrictJsonValue, StrictJsonValue][] = [[left, right]];
+  let compared = 0;
   for (let pair = pending.pop(); pair !== undefined; pair = pending.pop()) {
+    budget?.record(1);
+    compared += 1;
+    if (compared % 64 === 0) budget?.check();
     const [a, b] = pair;
     if (a === null || typeof a !== 'object' || b === null || typeof b !== 'object') {
       if (a !== b) return false;
@@ -63,46 +72,15 @@ export function schemaValuesEqual(left: StrictJsonValue, right: StrictJsonValue)
   return true;
 }
 
-function mix(hash: number, value: number): number {
-  return Math.imul(hash ^ value, 0x01000193) >>> 0;
-}
+const CANONICAL_NUMBERS = {
+  number: (value: StrictJsonNumber): string => ExactDecimal.fromJsonNumber(value).hashKey(),
+};
 
-function mixString(hash: number, text: string): number {
-  let result = mix(hash, text.length);
-  for (let index = 0; index < text.length; index += 1) {
-    result = mix(result, text.charCodeAt(index));
-  }
-  return result;
-}
-
-const HASH_SEED = 0x811c9dc5;
-
-function combineSchemaHash(value: StrictJsonValue, hash: number, depth: number): number {
-  // Agrees with schemaValuesEqual; below the depth cap only the container shape is hashed.
-  if (value === null) return mix(hash, 0);
-  if (typeof value === 'boolean') return mix(mix(hash, 1), value ? 1 : 0);
-  if (typeof value === 'string') return mixString(mix(hash, 3), value);
-  if (isStrictJsonArray(value)) {
-    let result = mix(mix(hash, 4), value.length);
-    if (depth < MAX_SCHEMA_HASH_DEPTH) {
-      for (const item of value) result = combineSchemaHash(item, result, depth + 1);
-    }
-    return result;
-  }
-  if (value.kind === 'number') {
-    return mixString(mix(hash, 2), decimalOf(value)?.hashKey() ?? '');
-  }
-  let sum = 0;
-  for (const [key, member] of value.entries) {
-    let entry = mixString(HASH_SEED, key);
-    if (depth < MAX_SCHEMA_HASH_DEPTH) entry = combineSchemaHash(member, entry, depth + 1);
-    sum = (sum + entry) >>> 0;
-  }
-  return mix(mix(mix(hash, 5), value.entries.size), sum);
-}
-
-export function shallowSchemaHash(value: StrictJsonValue): number {
-  return combineSchemaHash(value, HASH_SEED, 0);
+export function schemaValueKey(
+  value: StrictJsonValue,
+  accountWork?: (steps: number) => void,
+): string {
+  return serializeStrictJson(value, { ...CANONICAL_NUMBERS, accountWork });
 }
 
 function isTruthy(value: StrictJsonValue): boolean {

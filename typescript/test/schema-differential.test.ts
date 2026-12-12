@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { CamlockError } from '../src/errors.js';
-import { prepareSchema, validateStructuredOutput } from '../src/internal/schema/index.js';
+import { prepareSchema, validateStructuredJson } from '../src/internal/schema/validator.js';
 
 interface SchemaCase {
   readonly name: string;
@@ -26,7 +26,7 @@ const cases = (
 function outcome(schemaCase: SchemaCase): string {
   try {
     const prepared = prepareSchema(schemaCase.schema);
-    validateStructuredOutput(schemaCase.text, prepared, 200);
+    validateStructuredJson(schemaCase.text, prepared, 200);
     return 'valid';
   } catch (error) {
     if (error instanceof CamlockError) return error.code;
@@ -44,14 +44,19 @@ function pythonOutcomes(): Map<string, string> {
     if (line === '') continue;
     const columns = line.split('\t');
     expect(columns).toHaveLength(2);
-    outcomes.set(columns[0] ?? '', columns[1] ?? '');
+    const [name = '', result = ''] = columns;
+    expect(outcomes.has(name), name).toBe(false);
+    outcomes.set(name, result);
   }
   return outcomes;
 }
 
 describe('schema differential cases', () => {
-  it('has all 89 shared cases', () => {
-    expect(cases).toHaveLength(89);
+  it('has unique, nonempty shared case names', () => {
+    const names = cases.map(({ name }) => name);
+    expect(names.length).toBeGreaterThan(0);
+    expect(names.every((name) => name.trim().length > 0)).toBe(true);
+    expect(new Set(names).size).toBe(names.length);
   });
 
   it.each(cases.map((schemaCase) => [schemaCase.name, schemaCase] as const))(

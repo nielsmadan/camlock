@@ -1,6 +1,7 @@
 export {
   BatchSchemaValidator,
   prepareSchema,
+  prepareSchemaSnapshot,
   STANDARD_LIMITS,
   validateStructuredOutput,
   type PreparedSchema,

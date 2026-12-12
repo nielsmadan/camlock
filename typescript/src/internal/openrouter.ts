@@ -46,8 +46,9 @@ import {
   type StrictJsonValue,
 } from './json.js';
 import { freezeMap } from './readonly-map.js';
+import { freezeSet } from './readonly-set.js';
 import type { BatchSchemaValidator, PreparedSchema, ValidationLimits } from './schema/index.js';
-import { isBlank } from './text.js';
+import { copyString, isBlank } from './text.js';
 
 export const API_URL = 'https://openrouter.ai/api';
 export const CONNECTION_TIMEOUT = 10;
@@ -145,16 +146,12 @@ const DELETE_REMAP: Remap = /* @__PURE__ */ new Map<number, ErrorCode>([
   [409, ErrorCode.BATCH_NOT_READY],
 ]);
 
-const KIND_ROUTES: readonly {
-  readonly kind: RequestKind;
-  readonly path: string;
-  readonly modality: string;
-}[] = [
-  { kind: RequestKind.COMPLETION, path: '/api/v1/chat/completions', modality: 'text' },
-  { kind: RequestKind.DECISION, path: '/api/alpha/decisions', modality: 'decisions' },
-  { kind: RequestKind.EMBEDDING, path: '/api/v1/embeddings', modality: 'embeddings' },
-  { kind: RequestKind.RERANK, path: '/api/v1/rerank', modality: 'rerank' },
-];
+const KIND_ROUTES = {
+  [RequestKind.COMPLETION]: { path: 'v1/chat/completions', modality: 'text' },
+  [RequestKind.DECISION]: { path: 'alpha/decisions', modality: 'decisions' },
+  [RequestKind.EMBEDDING]: { path: 'v1/embeddings', modality: 'embeddings' },
+  [RequestKind.RERANK]: { path: 'v1/rerank', modality: 'rerank' },
+} as const;
 
 function objectValue(value: Json): StrictJsonObject | null {
   return value !== undefined && isStrictJsonObject(value) ? value : null;
@@ -213,7 +210,7 @@ function nonnegativeFloat(value: Json): number | null {
 
 function nonblankString(value: Json): string | null {
   const text = stringValue(value);
-  return text !== null && !isBlank(text) ? text : null;
+  return text !== null && !isBlank(text) ? copyString(text) : null;
 }
 
 function jsonObject(entries: Iterable<readonly [string, StrictJsonValue]>): StrictJsonObject {
@@ -416,7 +413,7 @@ function completionFields(
   ) {
     throw new CamlockError(ErrorCode.INCOMPLETE_RESPONSE, { statusCode: status });
   }
-  return { model, text: content };
+  return { model, text: copyString(content) };
 }
 
 function probability(value: Json): number | null {
@@ -479,7 +476,7 @@ function choiceAnswer(
     if (number === null) throw invalidResponse(status);
     return [option, number] as const;
   });
-  return { winner, probabilities: freezeMap(entries) };
+  return { winner: copyString(winner), probabilities: freezeMap(entries) };
 }
 
 function vector(value: Json, status: number): readonly number[] {
@@ -510,26 +507,17 @@ function embeddingVectors(
 ): readonly (readonly number[])[] {
   const data = arrayValue(value);
   if (data === null || data.length !== count) throw invalidResponse(status);
-  const items = data.map((item) => {
+  const indexed = objectValue(data[0])?.entries.has('index') === true;
+  const vectors = new Array<readonly number[]>(count);
+  for (const [position, item] of data.entries()) {
     const object = objectValue(item);
-    if (object === null) throw invalidResponse(status);
-    return object;
-  });
-  let ordered = items;
-  const indexed = items.filter((item) => item.entries.has('index'));
-  if (indexed.length > 0) {
-    const indices = indexed.map((item) => integerValue(member(item, 'index')));
-    if (indexed.length !== count || indices.some((index) => index === null)) {
+    if (object === null || object.entries.has('index') !== indexed) throw invalidResponse(status);
+    const index = indexed ? integerValue(member(object, 'index')) : position;
+    if (index === null || index < 0 || index >= count || vectors[index] !== undefined) {
       throw invalidResponse(status);
     }
-    const sorted = (indices as number[]).slice().sort((left, right) => left - right);
-    if (sorted.some((index, position) => index !== position)) throw invalidResponse(status);
-    ordered = items
-      .map((item, position) => ({ item, index: indices[position] ?? 0 }))
-      .sort((left, right) => left.index - right.index)
-      .map(({ item }) => item);
+    vectors[index] = vector(member(object, 'embedding'), status);
   }
-  const vectors = ordered.map((item) => vector(member(item, 'embedding'), status));
   const length = vectors[0]?.length ?? 0;
   if (
     vectors.some((entry) => entry.length !== length) ||
@@ -618,8 +606,10 @@ function catalogEntry(
     name: nonblankString(member(entry, 'name')),
     contextLength: contextLength !== null && contextLength > 0 ? contextLength : null,
     pricing: pricing(member(entry, 'pricing')),
-    requestKinds: new Set(
-      KIND_ROUTES.filter((route) => endpoints.includes(route.path)).map((route) => route.kind),
+    requestKinds: freezeSet(
+      Object.values(RequestKind).filter((kind) =>
+        endpoints.includes(`/api/${KIND_ROUTES[kind].path}`),
+      ),
     ),
     structuredOutput: structured,
     zdrAvailable,
@@ -688,8 +678,9 @@ export function batchItemError(error: StrictJsonValue): ErrorCode {
 
 interface ResultsEnvelope {
   readonly entries: readonly (readonly [StrictJsonObject, string])[];
-  readonly hasMore: boolean;
-  readonly nextCursor: string | null;
+  readonly pagination:
+    | { readonly hasMore: true; readonly nextCursor: string }
+    | { readonly hasMore: false; readonly nextCursor: string | null };
 }
 
 function resultsEnvelope(
@@ -718,16 +709,13 @@ function resultsEnvelope(
     seen.add(customId);
     return [object, customId] as const;
   });
-  return { entries, hasMore, nextCursor };
+  const pagination: ResultsEnvelope['pagination'] =
+    hasMore && nextCursor !== null ? { hasMore: true, nextCursor } : { hasMore: false, nextCursor };
+  return { entries, pagination };
 }
 
-function batchResultItem(
-  id: string,
-  completion: Completion | null,
-  error: ErrorCode | null,
-  statusCode: number | null,
-): BatchResult {
-  return Object.freeze({ id, completion, error, statusCode });
+function batchItemFailure(id: string, error: ErrorCode, statusCode: number | null): BatchResult {
+  return Object.freeze({ id, completion: null, error, statusCode });
 }
 
 function failsPage(error: CamlockError, validator: BatchSchemaValidator | null): boolean {
@@ -746,24 +734,24 @@ async function batchResult(
   const response = member(item, 'response');
   const error = member(item, 'error');
   if (isPresent(response) === isPresent(error)) {
-    return batchResultItem(id, null, ErrorCode.INVALID_RESPONSE, null);
+    return batchItemFailure(id, ErrorCode.INVALID_RESPONSE, null);
   }
-  if (isPresent(error)) return batchResultItem(id, null, batchItemError(error), null);
+  if (isPresent(error)) return batchItemFailure(id, batchItemError(error), null);
   const itemResponse = objectValue(response);
   const status = integerValue(member(itemResponse, 'status_code'));
   if (status === null || status < 100 || status > 599) {
-    return batchResultItem(id, null, ErrorCode.INVALID_RESPONSE, null);
+    return batchItemFailure(id, ErrorCode.INVALID_RESPONSE, null);
   }
   const rawBody = member(itemResponse, 'body');
   if (status < 200 || status >= 300) {
     const code = providerError(status, member(objectValue(rawBody), 'error')).code;
-    return batchResultItem(id, null, code, status);
+    return batchItemFailure(id, code, status);
   }
   const body = objectValue(rawBody);
-  if (body === null) return batchResultItem(id, null, ErrorCode.INVALID_RESPONSE, status);
+  if (body === null) return batchItemFailure(id, ErrorCode.INVALID_RESPONSE, status);
   const bodyError = member(body, 'error');
   if (isPresent(bodyError)) {
-    return batchResultItem(id, null, providerError(status, bodyError).code, status);
+    return batchItemFailure(id, providerError(status, bodyError).code, status);
   }
   try {
     const { model, text } = completionFields(body, status);
@@ -775,10 +763,11 @@ async function batchResult(
       parsed,
       usage: completionUsage(body),
     });
-    return batchResultItem(id, completion, null, status);
+    return Object.freeze({ id, completion, error: null, statusCode: status });
   } catch (caught) {
+    if (signal?.aborted === true) throw signal.reason;
     if (!(caught instanceof CamlockError) || failsPage(caught, validator)) throw caught;
-    return batchResultItem(id, null, caught.code, status);
+    return batchItemFailure(id, caught.code, status);
   }
 }
 
@@ -858,6 +847,7 @@ export class OpenRouter {
       signal: spec.signal,
       fetch: this.#fetch,
     });
+    if (spec.signal?.aborted === true) throw spec.signal.reason;
     const { status } = response;
     const successful = status >= 200 && status < 300;
     const result =
@@ -913,10 +903,11 @@ export class OpenRouter {
 
   async keyStatus(apiKey: string, signal?: AbortSignalLike): Promise<KeyStatus> {
     const data = await this.#regularKeyData(apiKey, 'overflowToInfinity', signal);
-    const remaining = finiteFloat(member(data, 'limit_remaining'));
+    const rawLimit = member(data, 'limit');
+    const remaining = rawLimit === null ? null : finiteFloat(member(data, 'limit_remaining'));
     return Object.freeze({
       provider: Provider.OPENROUTER,
-      limit: nonnegativeFloat(member(data, 'limit')),
+      limit: nonnegativeFloat(rawLimit),
       remaining: remaining === null ? null : Math.max(remaining, 0),
       limitReset: nonblankString(member(data, 'limit_reset')),
       usage: nonnegativeFloat(member(data, 'usage')),
@@ -943,8 +934,12 @@ export class OpenRouter {
         signal,
       });
     } catch (error) {
+      if (signal?.aborted === true) throw signal.reason;
       if (error instanceof CamlockError && error.statusCode === 404) {
-        throw new CamlockError(ErrorCode.INVALID_TASK, { statusCode: 404 });
+        throw new CamlockError(ErrorCode.INVALID_TASK, {
+          statusCode: 404,
+          retryAfter: error.retryAfter,
+        });
       }
       throw error;
     }
@@ -964,8 +959,8 @@ export class OpenRouter {
     if (privacy !== Privacy.STANDARD && privacy !== Privacy.ZDR) {
       throw new CamlockError(ErrorCode.INVALID_REQUEST);
     }
-    const route = KIND_ROUTES.find((candidate) => candidate.kind === kind);
-    if (route === undefined) throw new CamlockError(ErrorCode.INVALID_REQUEST);
+    if (!Object.hasOwn(KIND_ROUTES, kind)) throw new CamlockError(ErrorCode.INVALID_REQUEST);
+    const route = KIND_ROUTES[kind];
     const result = await this.request({
       apiKey: null,
       method: 'GET',
@@ -980,7 +975,7 @@ export class OpenRouter {
       const modelId = nonblankString(member(entry, 'id'));
       const endpoints = entry === null ? null : endpointPaths(entry);
       if (entry === null || modelId === null || endpoints === null) continue;
-      if (!endpoints.includes(route.path)) continue;
+      if (!endpoints.includes(`/api/${route.path}`)) continue;
       entries.push({ entry, modelId, endpoints });
     }
     const zdr = await this.#zdrEndpoints(timeout, signal);
@@ -1033,7 +1028,7 @@ export class OpenRouter {
     const result = await this.request({
       apiKey: call.apiKey,
       method: 'POST',
-      path: 'v1/chat/completions',
+      path: KIND_ROUTES[RequestKind.COMPLETION].path,
       timeout: call.timeout,
       payload,
       signal: call.signal,
@@ -1069,7 +1064,7 @@ export class OpenRouter {
     return this.request({
       apiKey: call.apiKey,
       method: 'POST',
-      path: 'alpha/decisions',
+      path: KIND_ROUTES[RequestKind.DECISION].path,
       timeout: call.timeout,
       payload,
       signal: call.signal,
@@ -1148,7 +1143,7 @@ export class OpenRouter {
     const result = await this.request({
       apiKey: call.apiKey,
       method: 'POST',
-      path: 'v1/embeddings',
+      path: KIND_ROUTES[RequestKind.EMBEDDING].path,
       timeout: call.timeout,
       payload: withRouting(entries, call.privacy),
       signal: call.signal,
@@ -1185,7 +1180,7 @@ export class OpenRouter {
     const result = await this.request({
       apiKey: call.apiKey,
       method: 'POST',
-      path: 'v1/rerank',
+      path: KIND_ROUTES[RequestKind.RERANK].path,
       timeout: call.timeout,
       payload: withRouting(entries, call.privacy),
       signal: call.signal,
@@ -1209,6 +1204,7 @@ export class OpenRouter {
     try {
       return await this.request(spec);
     } catch (error) {
+      if (spec.signal?.aborted === true) throw spec.signal.reason;
       if (!(error instanceof CamlockError)) throw error;
       const mapped = remap.get(error.statusCode ?? 0);
       if (mapped === undefined) throw error;
@@ -1237,7 +1233,7 @@ export class OpenRouter {
       ]),
     );
     const payload = jsonObject([
-      ['endpoint', '/v1/chat/completions'],
+      ['endpoint', `/${KIND_ROUTES[RequestKind.COMPLETION].path}`],
       ['model', call.model],
       ['requests', requests],
     ]);
@@ -1335,26 +1331,24 @@ export class OpenRouter {
     );
     const { status } = result;
     const envelope = resultsEnvelope(result.object, page.limit, status);
-    const results: BatchResult[] = [];
+    let validator: BatchSchemaValidator | null = null;
     if (schema !== null) {
       const { BatchSchemaValidator: Validator } = await loadSchema();
-      const validator = new Validator(schema, timeout, this.limits);
-      for (const [item, customId] of envelope.entries) {
-        validator.checkBudget(status);
-        results.push(await batchResult(item, customId, validator, signal));
-      }
-      validator.checkBudget(status);
-    } else {
-      for (const [item, customId] of envelope.entries) {
-        results.push(await batchResult(item, customId, null, signal));
-      }
+      validator = new Validator(schema, timeout, this.limits);
     }
+    const results: BatchResult[] = [];
+    for (const [item, customId] of envelope.entries) {
+      if (signal?.aborted === true) throw signal.reason;
+      validator?.checkBudget(status);
+      results.push(await batchResult(item, customId, validator, signal));
+    }
+    if (signal?.aborted === true) throw signal.reason;
+    validator?.checkBudget(status);
     return Object.freeze({
       provider: Provider.OPENROUTER,
       batchId,
       results: Object.freeze(results),
-      hasMore: envelope.hasMore,
-      nextCursor: envelope.nextCursor,
+      ...envelope.pagination,
     });
   }
 }

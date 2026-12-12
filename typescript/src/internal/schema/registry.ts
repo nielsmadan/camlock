@@ -88,17 +88,10 @@ export function subresourceBase(value: StrictJsonValue, base: string): string {
   return id === null ? base : resolveURI(id, base);
 }
 
-export class DynamicScope {
-  constructor(
-    readonly uri: string,
-    readonly parent: DynamicScope | null,
-  ) {}
-}
-
 export interface ResolvedSchema {
   readonly contents: StrictJsonValue;
   readonly base: string;
-  readonly scope: DynamicScope | null;
+  readonly scope: readonly string[];
 }
 
 interface Anchor {
@@ -147,14 +140,8 @@ export class SchemaRegistry {
     this.#resources.set(rootURI, contents);
     const pending: [StrictJsonValue, string][] = [[contents, rootURI]];
     for (let item = pending.pop(); item !== undefined; item = pending.pop()) {
-      const [value, parentURI] = item;
+      const [value, uri] = item;
       if (!isStrictJsonObject(value)) continue;
-      let uri = parentURI;
-      const id = schemaID(value);
-      if (id !== null) {
-        uri = resolveURI(id, uri);
-        this.#resources.set(uri, value);
-      }
       for (const [keyword, isDynamic] of [
         ['$anchor', false],
         ['$dynamicAnchor', true],
@@ -162,7 +149,12 @@ export class SchemaRegistry {
         const name = value.entries.get(keyword);
         if (typeof name === 'string') this.#setAnchor(uri, name, { contents: value, isDynamic });
       }
-      for (const child of subresources(value)) pending.push([child, uri]);
+      for (const child of subresources(value)) {
+        const id = schemaID(child);
+        const base = id === null ? uri : resolveURI(id, uri);
+        if (id !== null) this.#resources.set(base, child);
+        pending.push([child, base]);
+      }
     }
   }
 
@@ -175,7 +167,12 @@ export class SchemaRegistry {
     names.set(name, anchor);
   }
 
-  lookup(reference: string, base: string, scope: DynamicScope | null): ResolvedSchema {
+  lookup(
+    reference: string,
+    base: string,
+    scope: readonly string[],
+    isDynamic: boolean,
+  ): ResolvedSchema {
     let uri: string;
     let fragment: string;
     if (reference.startsWith('#')) {
@@ -186,10 +183,9 @@ export class SchemaRegistry {
     }
     const resource = this.#resources.get(uri);
     if (resource === undefined) throw invalidSchema();
-    const pushes = base !== '' && (scope === null || uri !== base);
-    const nextScope = pushes ? new DynamicScope(base, scope) : scope;
+    const nextScope = scope.includes(base) ? scope : [...scope, base];
     if (fragment.startsWith('/')) return this.#resolvePointer(fragment, resource, uri, nextScope);
-    if (fragment !== '') return this.#resolveAnchor(fragment, uri, nextScope);
+    if (fragment !== '') return this.#resolveAnchor(fragment, uri, nextScope, isDynamic);
     return { contents: resource, base: uri, scope: nextScope };
   }
 
@@ -197,7 +193,7 @@ export class SchemaRegistry {
     pointer: string,
     resource: StrictJsonValue,
     uri: string,
-    scope: DynamicScope | null,
+    scope: readonly string[],
   ): ResolvedSchema {
     const segments = pointerSegments(pointer);
     if (segments === null) throw invalidSchema();
@@ -231,19 +227,20 @@ export class SchemaRegistry {
     return { contents, base, scope };
   }
 
-  #resolveAnchor(name: string, uri: string, scope: DynamicScope | null): ResolvedSchema {
+  #resolveAnchor(
+    name: string,
+    uri: string,
+    scope: readonly string[],
+    isDynamic: boolean,
+  ): ResolvedSchema {
     const anchor = this.#anchors.get(uri)?.get(name);
     if (anchor === undefined) throw invalidSchema();
-    if (!anchor.isDynamic) return { contents: anchor.contents, base: uri, scope };
-    let target = anchor.contents;
-    for (let node = scope; node !== null; node = node.parent) {
-      const found = this.#anchors.get(node.uri)?.get(name);
-      if (found !== undefined) {
-        if (found.isDynamic) target = found.contents;
-      } else if (!this.#resources.has(node.uri)) {
-        throw invalidSchema();
+    if (isDynamic && anchor.isDynamic) {
+      for (const base of scope) {
+        const found = this.#anchors.get(base)?.get(name);
+        if (found?.isDynamic === true) return { contents: found.contents, base, scope };
       }
     }
-    return { contents: target, base: subresourceBase(target, uri), scope };
+    return { contents: anchor.contents, base: uri, scope };
   }
 }
