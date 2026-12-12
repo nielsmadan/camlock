@@ -6,6 +6,20 @@ All notable user-facing changes to Camlock for Python.
 Don't edit this file by hand or add an `Unreleased` section; `curtains` refuses to release while
 one is present.
 
+## 0.4.0 - 2026-12-12
+
+### Features
+
+- Add task privacy, key status and model catalog
+- Add batch completions API
+- Add Swift library for macOS
+- Add TypeScript strict JSON codec and ExactDecimal
+
+### Fixes
+
+- Expect invalid_schema for deeply nested batch output (#2)
+- Stabilize the TypeScript port
+
 ## [0.3.0] - 2026-12-02
 
 
