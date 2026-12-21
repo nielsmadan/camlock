@@ -1,0 +1,34 @@
+export CARGO_HOME := join(justfile_directory(), "../.cache/cargo-home")
+
+default:
+    @just --list
+
+format:
+    cargo fmt
+
+format-check:
+    cargo fmt --check
+
+lint:
+    cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+test:
+    cargo test -p camlock --no-default-features -- --skip matches_python_reference
+    cargo test -p camlock -- --skip matches_python_reference
+    cargo test --workspace --all-features
+
+check: format-check lint
+    cargo check -p camlock --no-default-features
+    cargo check -p camlock
+    cargo test -p camlock --no-default-features -- --skip matches_python_reference
+    cargo test -p camlock -- --skip matches_python_reference
+    cargo test --workspace --all-features
+
+lock:
+    cargo update --workspace
+
+package-list:
+    cargo package --list --allow-dirty -p camlock
+
+check-package: package-list
+    python3 scripts/package_qa.py

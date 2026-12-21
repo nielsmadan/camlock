@@ -43,6 +43,12 @@ check-swift:
 check-package-swift:
     just -f swift/Justfile check-package
 
+check-rust:
+    just -f rust/Justfile check
+
+check-package-rust:
+    just -f rust/Justfile check-package
+
 check-typescript:
     just -f typescript/Justfile check
 
@@ -52,7 +58,7 @@ check-package-typescript *args:
 
 [positional-arguments]
 release component *args:
-    @case "$1" in python|swift|typescript) ;; *) echo "usage: just release <python|swift|typescript> [curtains arguments]" >&2; exit 2 ;; esac
+    @case "$1" in python|swift|typescript|rust) ;; *) echo "usage: just release <python|swift|typescript|rust> [curtains arguments]" >&2; exit 2 ;; esac
     @component="$1"; shift; LEFTHOOK=0 curtains --config "$component/scripts/release.json" "$@"
 
 [positional-arguments]
@@ -62,7 +68,7 @@ release-all *args:
     release() { "{{just_executable()}}" --justfile "{{justfile()}}" release "$@"; }
     names() { if [ "$#" -gt 0 ]; then echo "$*"; else echo none; fi; }
     ready=()
-    for component in python swift typescript; do
+    for component in python swift typescript rust; do
         status=0
         preview=$(release "$component" --dry-run 2>&1) || status=$?
         if [ "$status" -eq 3 ]; then

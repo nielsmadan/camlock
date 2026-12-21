@@ -1,0 +1,15 @@
+[package]
+name = "camlock-example-cli"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+camlock = { version = "0.1.0", path = "../..", features = ["keyring"] }
+clap = { version = "4", features = ["derive"] }
+serde = "1"
+serde_json = "1"
+tempfile = "3"

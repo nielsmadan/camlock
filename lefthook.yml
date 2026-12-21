@@ -14,6 +14,12 @@ pre-commit:
     typescript-lint:
       glob: "typescript/**"
       run: just -f typescript/Justfile lint
+    rust-format:
+      glob: "rust/**"
+      run: just -f rust/Justfile format-check
+    rust-clippy:
+      glob: "rust/**"
+      run: just -f rust/Justfile lint
 
 pre-push:
   piped: true
@@ -40,3 +46,11 @@ pre-push:
       glob: "{typescript/**,spec/**,python/src/camlock/_schema.py,swift/scripts/schema_differential_cases.json}"
       run: curtains run -- just check-package-typescript
       priority: 6
+    rust-check:
+      glob: "{rust/**,spec/**,python/src/camlock/_schema.py,swift/scripts/schema_differential_cases.json,swift/scripts/check_schema_differential.py}"
+      run: curtains run -- env CAMLOCK_REQUIRE_PYTHON_REF=1 just check-rust
+      priority: 7
+    rust-check-package:
+      glob: "{rust/**,spec/**,python/src/camlock/_schema.py,swift/scripts/schema_differential_cases.json,LICENSE}"
+      run: curtains run -- just check-package-rust
+      priority: 8

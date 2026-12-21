@@ -1,6 +1,6 @@
 # Camlock
 
-Camlock gives Python, Swift and TypeScript applications named model tasks and explicit OpenRouter
+Camlock gives Python, Swift, TypeScript, and Rust applications named model tasks and explicit OpenRouter
 connections. The host application owns settings, tasks, prompts, and schemas.
 Camlock verifies the selected key, reports its budget, looks up models in the
 provider's public catalog, sends completion, decision, choice, embedding, and
@@ -12,10 +12,12 @@ documents go to OpenRouter and the serving provider.
 - [Python package](python/README.md)
 - [Swift package](swift/README.md)
 - [TypeScript package](typescript/README.md)
+- [Rust package](rust/README.md)
 - [Command-line example](python/examples/README.md)
 - [Shared contract and test fixtures](spec/README.md)
 
-From the repository root, use Python 3.11 or newer, uv, Just, Lefthook, and Node.js with npm.
+From the repository root, use Python 3.11 or newer, uv, Just, Lefthook, Node.js with npm, and
+a stable Rust toolchain with Cargo (`rustfmt` and `clippy`).
 For TypeScript development, use Node.js 22.18+ in the 22 line, 24.11+ in the 24 line, or 26 or newer.
 Run `just setup` once after cloning to sync the environment and install the Git hooks.
 
@@ -38,8 +40,8 @@ credential backend. The build and install may download Python dependencies.
 nielsmadan/tap/curtaincall`). It takes `patch`, `minor`, `major` or an exact version, and
 `--dry-run` previews without running anything. Tags are `python-vX.Y.Z`.
 `just release swift` does the same for Swift with `vX.Y.Z` tags, `just release typescript` for
-TypeScript with `typescript-vX.Y.Z` tags, and `just release-all`
-confirms once, then releases every component with changes (`--dry-run` only previews).
+TypeScript with `typescript-vX.Y.Z` tags, `just release rust` for Rust with `rust-vX.Y.Z` tags,
+and `just release-all` confirms once, then releases every component with changes (`--dry-run` only previews).
 
 Before the first release, add a pending PyPI trusted publisher for project `camlock`,
 owner `nielsmadan`, repository `camlock` and workflow `release-python.yml`, with no
@@ -71,5 +73,16 @@ packed tarball; neither is part of `just check`. Releases use `just release type
 `typescript-vX.Y.Z` tags, publish to npm through a trusted publisher
 (workflow `release-typescript.yml`, no token), and need a manually published `0.0.0`
 placeholder first; see [typescript/README.md](typescript/README.md).
+
+## Rust
+
+The `camlock` crate (Rust edition 2024; synchronous `ureq` default transport plus injectable
+`HttpTransport`, optional `keyring` feature, and `examples/cli`) lives in `rust/`.
+`just check-rust` runs formatting, Clippy, and tests across feature combinations, and
+`just check-package-rust` fetches locked dependencies and runs package QA against a vendored
+`.crate` with `--offline` (including the `camlock-example-cli` binary). Releases use `just release rust` and `rust-vX.Y.Z` tags,
+publish to crates.io via `release-rust.yml` (OIDC trusted publishing after an initial manual
+or token-authenticated crate creation), and attach the `.crate` to a GitHub release; see
+[rust/README.md](rust/README.md).
 
 Camlock uses the [MIT License](LICENSE).

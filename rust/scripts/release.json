@@ -1,0 +1,32 @@
+{
+  "name": "Camlock for Rust",
+  "branch": "main",
+  "initial_version": "0.1.0",
+  "sign": true,
+  "changelog": "rust/CHANGELOG.md",
+  "tag_prefix": "rust-v",
+  "history_paths": ["rust", "spec"],
+  "tools": ["git", "just", "cargo", "python3"],
+  "preflight": [
+    ["env", "CAMLOCK_REQUIRE_PYTHON_REF=1", "just", "check-rust"],
+    ["just", "check-package-rust"]
+  ],
+  "stages": [
+    {
+      "files": [
+        "rust/Cargo.toml",
+        "rust/examples/cli/Cargo.toml",
+        "rust/Cargo.lock"
+      ],
+      "commands": [
+        ["{python}", "rust/scripts/prepare_release.py", "{version}"],
+        ["just", "-f", "rust/Justfile", "lock"]
+      ],
+      "checks": [["just", "check-package-rust"]],
+      "message": "chore: release Rust {version}"
+    }
+  ],
+  "repository": "nielsmadan/camlock",
+  "workflow": "release-rust.yml",
+  "success_message": "the camlock crate on crates.io and a Rust GitHub release"
+}

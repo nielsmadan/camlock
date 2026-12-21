@@ -141,7 +141,10 @@ one schema and output can validate differently. Python uses `re`: `\d`, `\w`,
 `\p{...}` is an `invalid_schema`. Swift uses ECMA-262: `\d`, `\w` and `\b`
 are ASCII-only, `\s` omits U+001C to U+001F, `$` matches only at the end, `.`
 excludes every line terminator, `\p{...}` is accepted and inline flags or
-`(?P<...>)` groups are an `invalid_schema`. Schemas shared between implementations
+`(?P<...>)` groups are an `invalid_schema`. Rust uses the `regex` crate: `\d`,
+`\w`, `\s` and `\b` are Unicode-aware, `.` excludes `\n`, `$` matches only at
+the end, `(?i)`, `(?P<name>...)` and `\p{...}` are accepted, and lookaround
+assertions or backreferences are an `invalid_schema`. Schemas shared between implementations
 should use explicit classes such as `[0-9]`, no flags and no property escapes.
 
 A future ringleader adapter can make its existing enrichment, harvest, and
@@ -470,8 +473,8 @@ the error code from the HTTP status. Swift strings cannot hold an unpaired
 UTF-16 surrogate, so the Swift package reads each unpaired `\uD800`–`\uDFFF`
 escape in any JSON it parses as U+FFFD, and keys that differ only in such
 escapes are duplicates there. The TypeScript package decodes response bytes
-as UTF-8 only (an optional BOM is stripped); Swift and Python also accept
-UTF-16 and UTF-32 bodies.
+as UTF-8 only (an optional BOM is stripped); Swift, Python, and Rust also accept
+UTF-16 and UTF-32 bodies, and Rust rejects unpaired `\uD800`–`\uDFFF` escapes.
 If the body times out or the connection drops after the status arrives, an HTTP
 error status maps as usual and a 2xx status keeps the failure's code, such as
 `timeout` or `network_error`, with that status.
@@ -499,6 +502,26 @@ Browser Fetch controls the `Accept-Encoding` request header. A successful respon
 visible non-identity `Content-Encoding` raises `invalid_response`. Camlock reads
 `Retry-After` when the response exposes it. The `timeout` applies separately to response
 headers and each body read.
+
+## Rust
+
+The Rust package runs the shared fixtures (`fixture_coverage.rs`). The eight statically
+unrepresentable `request_options` cases (`unknown_reasoning_effort`,
+`uppercase_reasoning_effort`, `non_string_reasoning_effort`, `negative_max_output_tokens`,
+`fractional_max_output_tokens`, `integral_float_max_output_tokens`,
+`boolean_max_output_tokens`, `string_max_output_tokens`) are allowlisted because
+`ReasoningEffort` is a closed enum and `max_output_tokens` is `Option<u64>`.
+
+`pattern` and `patternProperties` use Rust's `regex` crate (linear-time, ReDoS-proof): `\d`,
+`\w`, `\s`, and `\b` are Unicode-aware, `.` matches everything except `\n`, `$` matches at
+end-of-text only, inline flags (`(?i)`), named captures (`(?P<name>...)`), and `\p{...}` are
+accepted, and lookaround assertions or backreferences are rejected as `invalid_schema`.
+Structured output validates exact JSON decimals, `Completion.text` preserves original numeric
+literals, `Completion.parsed` stores finite `serde_json::Value` numbers (numbers outside the
+finite `f64` range fail `Completion.parsed` conversion with `invalid_structured_output`), and
+`ModelPricing` fields are validated exact decimal `Option<String>` values. Response and
+structured-output JSON parsing rejects unpaired `\uD800`–`\uDFFF` escapes and decodes
+UTF-8, UTF-16, and UTF-32 bodies with BOM detection.
 
 ## Conformance fixtures
 
