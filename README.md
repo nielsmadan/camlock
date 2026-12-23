@@ -41,7 +41,7 @@ nielsmadan/tap/curtaincall`). It takes `patch`, `minor`, `major` or an exact ver
 `--dry-run` previews without running anything. Tags are `python-vX.Y.Z`.
 `just release swift` does the same for Swift with `vX.Y.Z` tags, `just release typescript` for
 TypeScript with `typescript-vX.Y.Z` tags, `just release rust` for Rust with `rust-vX.Y.Z` tags,
-and `just release-all` confirms once, then releases every component with changes (`--dry-run` only previews).
+and `just release all` confirms once, then releases every component with changes (`--dry-run` only previews).
 
 Before the first release, add a pending PyPI trusted publisher for project `camlock`,
 owner `nielsmadan`, repository `camlock` and workflow `release-python.yml`, with no

@@ -36,7 +36,7 @@ needs a Swift, TypeScript, and Rust driver too, or `FixtureCoverageTests`,
   `check-rust`) when `rust/`, `spec/`, the Python schema or the shared schema cases changed.
 - `just release python|swift|typescript|rust [patch|minor|major|VERSION] [--dry-run]`: release one
   package with Curtaincall's `curtains` from `<language>/scripts/release.json`. Tags are
-  `python-vX.Y.Z`, `vX.Y.Z` (Swift), `typescript-vX.Y.Z` and `rust-vX.Y.Z`. `just release-all --dry-run`
+  `python-vX.Y.Z`, `vX.Y.Z` (Swift), `typescript-vX.Y.Z` and `rust-vX.Y.Z`. `just release all --dry-run`
   previews all; without `--dry-run` it confirms once, then releases every ready component with
   `--yes`.
 

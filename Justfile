@@ -58,13 +58,14 @@ check-package-typescript *args:
 
 [positional-arguments]
 release component *args:
-    @case "$1" in python|swift|typescript|rust) ;; *) echo "usage: just release <python|swift|typescript|rust> [curtains arguments]" >&2; exit 2 ;; esac
-    @component="$1"; shift; LEFTHOOK=0 curtains --config "$component/scripts/release.json" "$@"
+    @case "$1" in all|python|swift|typescript|rust) ;; *) echo "usage: just release <all|python|swift|typescript|rust> [curtains arguments]" >&2; exit 2 ;; esac
+    @component="$1"; shift; if [ "$component" = all ]; then exec "{{just_executable()}}" --justfile "{{justfile()}}" release-all "$@"; fi; LEFTHOOK=0 curtains --config "$component/scripts/release.json" "$@"
 
+[private]
 [positional-arguments]
 release-all *args:
     #!/usr/bin/env bash
-    case "$*" in "" | --dry-run) ;; *) echo "usage: just release-all [--dry-run]" >&2; exit 2 ;; esac
+    case "$*" in "" | --dry-run) ;; *) echo "usage: just release all [--dry-run]" >&2; exit 2 ;; esac
     release() { "{{just_executable()}}" --justfile "{{justfile()}}" release "$@"; }
     names() { if [ "$#" -gt 0 ]; then echo "$*"; else echo none; fi; }
     ready=()
