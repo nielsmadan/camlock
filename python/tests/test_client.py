@@ -1611,7 +1611,7 @@ def test_streamed_body_stops_at_the_limit_and_closes(
     monkeypatch: pytest.MonkeyPatch, status: int, expected: ErrorCode | None
 ) -> None:
     body = b'{"data":{"is_management_key":false}}'
-    monkeypatch.setattr("camlock._openrouter._MAX_BODY_BYTES", len(body))
+    monkeypatch.setattr("camlock._http._MAX_BODY_BYTES", len(body))
     tail = () if expected is None else (b" ", httpx.ReadError("Body should already be closed"))
     stream = BodyStream(body[:4], body[4:], *tail)
     with httpx.Client(

@@ -2,11 +2,13 @@ import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from sys import float_info
-from typing import TYPE_CHECKING, Any
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, Protocol
 
 import httpx
 
 from . import _openrouter
+from ._openai_compat import _BatchItem
 from .contracts import (
     BatchJob,
     BatchRequest,
@@ -39,6 +41,129 @@ if TYPE_CHECKING:
     from ._schema import PreparedSchema
 
 _QUESTION_KEY = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+class _ProviderAdapter(Protocol):
+    def verify_key(self, http_client: httpx.Client | None, api_key: str) -> None: ...
+
+    def key_status(self, http_client: httpx.Client | None, api_key: str) -> KeyStatus: ...
+
+    def model_info(
+        self, http_client: httpx.Client | None, model: str, timeout: float, *, privacy: Privacy
+    ) -> ModelInfo: ...
+
+    def list_models(
+        self, http_client: httpx.Client | None, kind: RequestKind, privacy: Privacy, timeout: float
+    ) -> tuple[ModelInfo, ...]: ...
+
+    def complete(
+        self,
+        http_client: httpx.Client | None,
+        api_key: str,
+        model: str,
+        messages: list[dict[str, str]],
+        schema: "PreparedSchema | None",
+        timeout: float,
+        *,
+        privacy: Privacy,
+        reasoning_effort: ReasoningEffort | None = None,
+        max_tokens: int | None = None,
+    ) -> Completion: ...
+
+    def decide(
+        self,
+        http_client: httpx.Client | None,
+        api_key: str,
+        model: str,
+        state: str,
+        questions: dict[str, str],
+        timeout: float,
+        *,
+        privacy: Privacy,
+    ) -> Decision: ...
+
+    def choose(
+        self,
+        http_client: httpx.Client | None,
+        api_key: str,
+        model: str,
+        state: str,
+        instructions: str,
+        options: dict[str, str],
+        timeout: float,
+        *,
+        privacy: Privacy,
+    ) -> Choice: ...
+
+    def embed(
+        self,
+        http_client: httpx.Client | None,
+        api_key: str,
+        model: str,
+        texts: list[str],
+        timeout: float,
+        *,
+        privacy: Privacy,
+        dimensions: int | None,
+        input_type: str | None,
+    ) -> Embeddings: ...
+
+    def rerank(
+        self,
+        http_client: httpx.Client | None,
+        api_key: str,
+        model: str,
+        query: str,
+        documents: list[str],
+        timeout: float,
+        *,
+        privacy: Privacy,
+        top_n: int | None,
+    ) -> Ranking: ...
+
+    def validate_batch_privacy(self, privacy: Privacy) -> None: ...
+
+    def submit_batch(
+        self,
+        http_client: httpx.Client | None,
+        api_key: str,
+        model: str,
+        items: list[_BatchItem],
+        schema: "PreparedSchema | None",
+        timeout: float,
+        *,
+        privacy: Privacy,
+    ) -> BatchJob: ...
+
+    def batch_status(
+        self, http_client: httpx.Client | None, api_key: str, batch_id: str, timeout: float
+    ) -> BatchJob: ...
+
+    def batch_results(
+        self,
+        http_client: httpx.Client | None,
+        api_key: str,
+        batch_id: str,
+        schema: "PreparedSchema | None",
+        timeout: float,
+        *,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> BatchResultsPage: ...
+
+    def cancel_batch(
+        self, http_client: httpx.Client | None, api_key: str, batch_id: str, timeout: float
+    ) -> BatchJob: ...
+
+    def delete_batch(
+        self, http_client: httpx.Client | None, api_key: str, batch_id: str, timeout: float
+    ) -> None: ...
+
+
+_ADAPTERS: Mapping[Provider, _ProviderAdapter] = MappingProxyType(
+    {Provider.OPENROUTER: _openrouter}
+)
+_ENV_VARS = MappingProxyType({info.provider: info.env_var for info in providers()})
 
 
 def _validate_settings(settings: object) -> None:
@@ -184,7 +309,7 @@ def _batch_requests(
     requests: Sequence[BatchRequest],
     default_effort: ReasoningEffort | None,
     default_max_tokens: int | None,
-) -> list[_openrouter._BatchItem]:
+) -> list[_BatchItem]:
     if (
         not isinstance(requests, Sequence)
         or isinstance(requests, (str, bytes, bytearray))
@@ -202,7 +327,7 @@ def _batch_requests(
             raise CamlockError(ErrorCode.INVALID_REQUEST)
         seen.add(item_id)
         validated.append(
-            _openrouter._BatchItem(
+            _BatchItem(
                 item_id,
                 _message_payload(item.messages),
                 _reasoning_effort(item.reasoning_effort) or default_effort,
@@ -250,19 +375,21 @@ class Client:
         if api_key is not None and settings.credential_source is not CredentialSource.APP_KEY:
             raise CamlockError(ErrorCode.INVALID_REQUEST)
         key = _require_key(self._selected_key(settings) if api_key is None else api_key)
-        _openrouter.verify_key(self._http_client, key)
+        _ADAPTERS[settings.provider].verify_key(self._http_client, key)
 
     def key_status(self, settings: Settings) -> KeyStatus:
         _validate_settings(settings)
         key = _require_key(self._selected_key(settings))
-        return _openrouter.key_status(self._http_client, key)
+        return _ADAPTERS[settings.provider].key_status(self._http_client, key)
 
     def model_info(self, provider: Provider, task: str, *, timeout: float = 10.0) -> ModelInfo:
         _validate_provider(provider)
         registered = self._require_task(task)
         _validate_timeout(timeout)
         model = registered.resolve_model(provider)
-        return _openrouter.model_info(self._http_client, model, timeout, privacy=registered.privacy)
+        return _ADAPTERS[provider].model_info(
+            self._http_client, model, timeout, privacy=registered.privacy
+        )
 
     def list_models(
         self,
@@ -276,7 +403,7 @@ class Client:
         request_kind = _request_kind(kind)
         level = _enum_member(Privacy, privacy, ErrorCode.INVALID_REQUEST)
         _validate_timeout(timeout)
-        return _openrouter.list_models(self._http_client, request_kind, level, timeout)
+        return _ADAPTERS[provider].list_models(self._http_client, request_kind, level, timeout)
 
     def configure(self, settings: Settings, *, api_key: str | None = None) -> Settings:
         _validate_settings(settings)
@@ -286,7 +413,7 @@ class Client:
 
         store = self._require_store()
         key = _require_key(api_key)
-        _openrouter.verify_key(self._http_client, key)
+        _ADAPTERS[settings.provider].verify_key(self._http_client, key)
         try:
             store.set_key(settings.provider, key)
         except Exception:  # noqa: BLE001, S110
@@ -316,7 +443,7 @@ class Client:
         payload = _message_payload(messages)
         prepared = _prepare_schema(schema)
         key = _require_key(self._selected_key(settings))
-        return _openrouter.complete(
+        return _ADAPTERS[settings.provider].complete(
             self._http_client,
             key,
             model,
@@ -345,7 +472,7 @@ class Client:
             raise CamlockError(ErrorCode.INVALID_REQUEST)
         question_snapshot = _decision_questions(questions)
         key = _require_key(self._selected_key(settings))
-        return _openrouter.decide(
+        return _ADAPTERS[settings.provider].decide(
             self._http_client,
             key,
             model,
@@ -374,7 +501,7 @@ class Client:
         _nonblank(instructions)
         option_snapshot = _choice_options(options)
         key = _require_key(self._selected_key(settings))
-        return _openrouter.choose(
+        return _ADAPTERS[settings.provider].choose(
             self._http_client,
             key,
             model,
@@ -404,7 +531,7 @@ class Client:
         if input_type is not None:
             _nonblank(input_type)
         key = _require_key(self._selected_key(settings))
-        return _openrouter.embed(
+        return _ADAPTERS[settings.provider].embed(
             self._http_client,
             key,
             model,
@@ -433,7 +560,7 @@ class Client:
         document_snapshot = _text_snapshot(documents)
         limit = _positive_int(top_n)
         key = _require_key(self._selected_key(settings))
-        return _openrouter.rerank(
+        return _ADAPTERS[settings.provider].rerank(
             self._http_client,
             key,
             model,
@@ -461,11 +588,12 @@ class Client:
         effort = _reasoning_effort(reasoning_effort)
         max_tokens = _positive_int(max_output_tokens)
         model = registered.resolve_model(settings.provider)
-        _openrouter.validate_batch_privacy(registered.privacy)
+        adapter = _ADAPTERS[settings.provider]
+        adapter.validate_batch_privacy(registered.privacy)
         items = _batch_requests(requests, effort, max_tokens)
         prepared = _prepare_schema(schema)
         key = _require_key(self._selected_key(settings))
-        return _openrouter.submit_batch(
+        return adapter.submit_batch(
             self._http_client,
             key,
             model,
@@ -486,7 +614,9 @@ class Client:
 
     def batch_status(self, settings: Settings, batch_id: str, *, timeout: float = 10.0) -> BatchJob:
         key, validated_id = self._batch_call_args(settings, batch_id, timeout)
-        return _openrouter.batch_status(self._http_client, key, validated_id, timeout)
+        return _ADAPTERS[settings.provider].batch_status(
+            self._http_client, key, validated_id, timeout
+        )
 
     def batch_results(
         self,
@@ -505,7 +635,7 @@ class Client:
         validated_limit = _batch_limit(limit)
         prepared = _prepare_schema(schema)
         key = _require_key(self._selected_key(settings))
-        return _openrouter.batch_results(
+        return _ADAPTERS[settings.provider].batch_results(
             self._http_client,
             key,
             validated_id,
@@ -517,11 +647,13 @@ class Client:
 
     def cancel_batch(self, settings: Settings, batch_id: str, *, timeout: float = 10.0) -> BatchJob:
         key, validated_id = self._batch_call_args(settings, batch_id, timeout)
-        return _openrouter.cancel_batch(self._http_client, key, validated_id, timeout)
+        return _ADAPTERS[settings.provider].cancel_batch(
+            self._http_client, key, validated_id, timeout
+        )
 
     def delete_batch(self, settings: Settings, batch_id: str, *, timeout: float = 10.0) -> None:
         key, validated_id = self._batch_call_args(settings, batch_id, timeout)
-        _openrouter.delete_batch(self._http_client, key, validated_id, timeout)
+        _ADAPTERS[settings.provider].delete_batch(self._http_client, key, validated_id, timeout)
 
     def _require_task(self, name: str, *, allow_size: bool = True) -> Task:
         if not isinstance(name, str) or not name.strip():
@@ -540,7 +672,7 @@ class Client:
 
     def _selected_key(self, settings: Settings) -> str | None:
         if settings.credential_source is CredentialSource.ENVIRONMENT:
-            return self._environ.get(providers()[0].env_var)
+            return self._environ.get(_ENV_VARS[settings.provider])
 
         store = self._require_store()
         try:
