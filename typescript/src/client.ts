@@ -27,10 +27,12 @@ import {
 import { CamlockError, ErrorCode } from './errors.js';
 import { readProcessEnv } from './internal/env.js';
 import { snapshotCallerJsonValue, type StrictJsonValue } from './internal/json.js';
-import { OpenRouter, validateBatchPrivacy, type BatchItem } from './internal/openrouter.js';
+import { OpenRouter } from './internal/openrouter.js';
+import type { BatchItem, ProviderAdapter, ProviderOperation } from './internal/provider-http.js';
 import { isPlainRecord } from './internal/record.js';
 import type { PreparedSchema } from './internal/schema/index.js';
 import { hasLoneSurrogate, isAsciiPrintableNoSpace, isBlank } from './internal/text.js';
+import { Vercel } from './internal/vercel.js';
 
 export type EnvironmentLookup =
   Readonly<Record<string, string | undefined>> | ((name: string) => string | undefined);
@@ -150,7 +152,7 @@ function validateSettings(settings: unknown): asserts settings is Settings {
 }
 
 function validateProvider(provider: unknown): asserts provider is Provider {
-  if (provider !== Provider.OPENROUTER) throw invalidRequest();
+  if (!isMember(Provider, provider)) throw invalidRequest();
 }
 
 function isKeyStore(value: unknown): value is KeyStore {
@@ -353,7 +355,7 @@ function batchItems(
   });
 }
 
-async function prepare(schema: unknown, openRouter: OpenRouter): Promise<PreparedSchema | null> {
+async function prepare(schema: unknown): Promise<PreparedSchema | null> {
   if (schema === undefined || schema === null) return null;
   let snapshot: StrictJsonValue;
   try {
@@ -367,7 +369,7 @@ async function prepare(schema: unknown, openRouter: OpenRouter): Promise<Prepare
   } catch {
     throw new CamlockError(ErrorCode.VALIDATION_UNAVAILABLE);
   }
-  return load.prepareSchemaSnapshot(snapshot, openRouter.limits);
+  return load.prepareSchemaSnapshot(snapshot);
 }
 
 function lookupEnvironment(environment: EnvironmentLookup | null, name: string): unknown {
@@ -393,7 +395,7 @@ export class Client {
   readonly #tasks: ReadonlyMap<string, Task>;
   readonly #keyStore: KeyStore | null;
   readonly #environment: EnvironmentLookup | null;
-  readonly #openRouter: OpenRouter;
+  readonly #adapters: ReadonlyMap<Provider, ProviderAdapter>;
 
   constructor(tasks: Iterable<Task> = [], options?: ClientOptions) {
     this.#tasks = buildTaskRegistry(tasks);
@@ -412,7 +414,11 @@ export class Client {
     }
     this.#keyStore = keyStore ?? null;
     this.#environment = environment ?? null;
-    this.#openRouter = new OpenRouter({ fetch: (fetch as FetchLike | null | undefined) ?? null });
+    const fetchFn = (fetch as FetchLike | null | undefined) ?? null;
+    this.#adapters = new Map<Provider, ProviderAdapter>([
+      [Provider.OPENROUTER, new OpenRouter({ fetch: fetchFn })],
+      [Provider.VERCEL, new Vercel({ fetch: fetchFn })],
+    ]);
   }
 
   get canSaveKeys(): boolean {
@@ -443,7 +449,7 @@ export class Client {
     if (supplied && settings.credentialSource !== CredentialSource.APP_KEY) throw invalidRequest();
     throwIfAborted(signal);
     const key = requireKey(supplied ? apiKey : await this.#selectedKey(settings, signal), signal);
-    await this.#openRouter.verifyKey(key, signal);
+    await this.#requireAdapter(settings.provider, 'verifyKey').verifyKey(key, signal);
   }
 
   async keyStatus(settings: Settings, options?: SignalOptions): Promise<KeyStatus> {
@@ -451,7 +457,7 @@ export class Client {
     const signal = validateSignal(field(fields(options), 'signal'));
     throwIfAborted(signal);
     const key = requireKey(await this.#selectedKey(settings, signal), signal);
-    return this.#openRouter.keyStatus(key, signal);
+    return this.#requireAdapter(settings.provider, 'keyStatus').keyStatus(key, signal);
   }
 
   async configure(settings: Settings, options?: KeyOptions): Promise<Settings> {
@@ -464,7 +470,7 @@ export class Client {
     const signal = validateSignal(field(opts, 'signal'));
     const store = this.#requireStore();
     const key = requireKey(field(opts, 'apiKey'));
-    await this.#openRouter.verifyKey(key, signal);
+    await this.#requireAdapter(settings.provider, 'verifyKey').verifyKey(key, signal);
     throwIfAborted(signal);
     try {
       await store.setKey(settings.provider, key);
@@ -481,7 +487,12 @@ export class Client {
     const timeout = validateTimeout(field(opts, 'timeout'), 10);
     const signal = validateSignal(field(opts, 'signal'));
     const model = requireString(registered.resolveModel(provider));
-    return this.#openRouter.modelInfo(model, timeout, registered.privacy, signal);
+    return this.#requireAdapter(provider, 'modelInfo').modelInfo(
+      model,
+      timeout,
+      registered.privacy,
+      signal,
+    );
   }
 
   async listModels(
@@ -497,7 +508,7 @@ export class Client {
     if (privacy !== Privacy.STANDARD && privacy !== Privacy.ZDR) throw invalidRequest();
     const timeout = validateTimeout(field(opts, 'timeout'), 30);
     const signal = validateSignal(field(opts, 'signal'));
-    return this.#openRouter.listModels(kind, privacy, timeout, signal);
+    return this.#requireAdapter(provider, 'listModels').listModels(kind, privacy, timeout, signal);
   }
 
   complete(
@@ -519,6 +530,7 @@ export class Client {
     options?: CompleteOptions,
   ): Promise<Completion> {
     validateSettings(settings);
+    const adapter = this.#requireAdapter(settings.provider, 'complete');
     const registered = this.#requireTask(task);
     const opts = fields(options);
     const timeout = validateTimeout(field(opts, 'timeout'), 60);
@@ -527,10 +539,10 @@ export class Client {
     const maxTokens = boundedInt(field(opts, 'maxOutputTokens'));
     const model = requireString(registered.resolveModel(settings.provider));
     const payload = messageSnapshot(messages);
-    const prepared = await prepare(field(opts, 'schema'), this.#openRouter);
+    const prepared = await prepare(field(opts, 'schema'));
     throwIfAborted(signal);
     const key = requireKey(await this.#selectedKey(settings, signal), signal);
-    return this.#openRouter.complete(
+    return adapter.complete(
       { apiKey: key, model, timeout, privacy: registered.privacy, signal },
       payload,
       prepared,
@@ -541,6 +553,7 @@ export class Client {
 
   async decide(settings: Settings, task: string, params: DecideParams): Promise<Decision> {
     validateSettings(settings);
+    const adapter = this.#requireAdapter(settings.provider, 'decide');
     const registered = this.#requireTask(task, false);
     const model = requireString(registered.resolveModel(settings.provider));
     const opts = optionalFields(params);
@@ -550,7 +563,7 @@ export class Client {
     const questions = decisionQuestions(field(opts, 'questions'));
     throwIfAborted(signal);
     const key = requireKey(await this.#selectedKey(settings, signal), signal);
-    return this.#openRouter.decide(
+    return adapter.decide(
       { apiKey: key, model, timeout, privacy: registered.privacy, signal },
       state,
       questions,
@@ -559,6 +572,7 @@ export class Client {
 
   async choose(settings: Settings, task: string, params: ChooseParams): Promise<Choice> {
     validateSettings(settings);
+    const adapter = this.#requireAdapter(settings.provider, 'choose');
     const registered = this.#requireTask(task, false);
     const model = requireString(registered.resolveModel(settings.provider));
     const opts = optionalFields(params);
@@ -569,7 +583,7 @@ export class Client {
     const choices = choiceOptions(field(opts, 'options'));
     throwIfAborted(signal);
     const key = requireKey(await this.#selectedKey(settings, signal), signal);
-    return this.#openRouter.choose(
+    return adapter.choose(
       { apiKey: key, model, timeout, privacy: registered.privacy, signal },
       state,
       instructions,
@@ -584,6 +598,7 @@ export class Client {
     options?: EmbedOptions,
   ): Promise<Embeddings> {
     validateSettings(settings);
+    const adapter = this.#requireAdapter(settings.provider, 'embed');
     const registered = this.#requireTask(task, false);
     const model = requireString(registered.resolveModel(settings.provider));
     const opts = fields(options);
@@ -594,7 +609,7 @@ export class Client {
     const inputType = optionalNonblank(field(opts, 'inputType'));
     throwIfAborted(signal);
     const key = requireKey(await this.#selectedKey(settings, signal), signal);
-    return this.#openRouter.embed(
+    return adapter.embed(
       { apiKey: key, model, timeout, privacy: registered.privacy, signal },
       snapshot,
       dimensions,
@@ -604,6 +619,7 @@ export class Client {
 
   async rerank(settings: Settings, task: string, params: RerankParams): Promise<Ranking> {
     validateSettings(settings);
+    const adapter = this.#requireAdapter(settings.provider, 'rerank');
     const registered = this.#requireTask(task, false);
     const model = requireString(registered.resolveModel(settings.provider));
     const opts = optionalFields(params);
@@ -614,7 +630,7 @@ export class Client {
     const topN = boundedInt(field(opts, 'topN'));
     throwIfAborted(signal);
     const key = requireKey(await this.#selectedKey(settings, signal), signal);
-    return this.#openRouter.rerank(
+    return adapter.rerank(
       { apiKey: key, model, timeout, privacy: registered.privacy, signal },
       query,
       documents,
@@ -629,6 +645,7 @@ export class Client {
     options?: SubmitBatchOptions,
   ): Promise<BatchJob> {
     validateSettings(settings);
+    const adapter = this.#requireAdapter(settings.provider, 'submitBatch');
     const registered = this.#requireTask(task);
     const opts = fields(options);
     const timeout = validateTimeout(field(opts, 'timeout'), 60);
@@ -636,12 +653,12 @@ export class Client {
     const effort = reasoningEffort(field(opts, 'reasoningEffort'));
     const maxTokens = boundedInt(field(opts, 'maxOutputTokens'));
     const model = requireString(registered.resolveModel(settings.provider));
-    validateBatchPrivacy(registered.privacy);
+    adapter.validateBatchPrivacy(registered.privacy);
     const items = batchItems(requests, effort, maxTokens);
-    const prepared = await prepare(field(opts, 'schema'), this.#openRouter);
+    const prepared = await prepare(field(opts, 'schema'));
     throwIfAborted(signal);
     const key = requireKey(await this.#selectedKey(settings, signal), signal);
-    return this.#openRouter.submitBatch(
+    return adapter.submitBatch(
       { apiKey: key, model, timeout, privacy: registered.privacy, signal },
       items,
       prepared,
@@ -653,8 +670,10 @@ export class Client {
     batchId: string,
     options?: TimeoutOptions,
   ): Promise<BatchJob> {
+    validateSettings(settings);
+    const adapter = this.#requireAdapter(settings.provider, 'batchStatus');
     const call = await this.#batchCall(settings, batchId, options);
-    return this.#openRouter.batchStatus(call.key, call.id, call.timeout, call.signal);
+    return adapter.batchStatus(call.key, call.id, call.timeout, call.signal);
   }
 
   async batchResults(
@@ -663,23 +682,17 @@ export class Client {
     options?: BatchResultsOptions,
   ): Promise<BatchResultsPage> {
     validateSettings(settings);
+    const adapter = this.#requireAdapter(settings.provider, 'batchResults');
     const validated = toBatchId(batchId);
     const opts = fields(options);
     const timeout = validateTimeout(field(opts, 'timeout'), 60);
     const signal = validateSignal(field(opts, 'signal'));
     const cursor = optionalNonblank(field(opts, 'cursor'));
     const limit = boundedInt(field(opts, 'limit'), 1000);
-    const prepared = await prepare(field(opts, 'schema'), this.#openRouter);
+    const prepared = await prepare(field(opts, 'schema'));
     throwIfAborted(signal);
     const key = requireKey(await this.#selectedKey(settings, signal), signal);
-    return this.#openRouter.batchResults(
-      key,
-      validated,
-      prepared,
-      timeout,
-      { cursor, limit },
-      signal,
-    );
+    return adapter.batchResults(key, validated, prepared, timeout, { cursor, limit }, signal);
   }
 
   async cancelBatch(
@@ -687,13 +700,25 @@ export class Client {
     batchId: string,
     options?: TimeoutOptions,
   ): Promise<BatchJob> {
+    validateSettings(settings);
+    const adapter = this.#requireAdapter(settings.provider, 'cancelBatch');
     const call = await this.#batchCall(settings, batchId, options);
-    return this.#openRouter.cancelBatch(call.key, call.id, call.timeout, call.signal);
+    return adapter.cancelBatch(call.key, call.id, call.timeout, call.signal);
   }
 
   async deleteBatch(settings: Settings, batchId: string, options?: TimeoutOptions): Promise<void> {
+    validateSettings(settings);
+    const adapter = this.#requireAdapter(settings.provider, 'deleteBatch');
     const call = await this.#batchCall(settings, batchId, options);
-    await this.#openRouter.deleteBatch(call.key, call.id, call.timeout, call.signal);
+    await adapter.deleteBatch(call.key, call.id, call.timeout, call.signal);
+  }
+
+  #requireAdapter(provider: Provider, operation: ProviderOperation): ProviderAdapter {
+    const adapter = this.#adapters.get(provider);
+    if (adapter === undefined || !adapter.supportedOperations.has(operation)) {
+      throw invalidRequest();
+    }
+    return adapter;
   }
 
   async #batchCall(

@@ -655,4 +655,122 @@ struct ClientTests {
         #expect(payload.entries.map(\.key) == ["model", "state", "questions"])
         #expect(payload["questions"]?.objectValue?.entries.map(\.key) == ["a", "b"])
     }
+
+    @Test func crossProviderEnvironmentAndStoreIsolation() async throws {
+        let orOnly = try Client(
+            tasks: standardTasks(),
+            environment: ["OPENROUTER_API_KEY": "or-env"],
+            transport: MockTransport.rejecting(),
+        )
+        #expect(try orOnly.status(for: envSettings).keyAvailable)
+        let vcEnv = ConnectionSettings(provider: .vercel, credentialSource: .environment)
+        #expect(try !orOnly.status(for: vcEnv).keyAvailable)
+        await expectFailure(failing(.missingKey), "vercel missing") { try await orOnly.testConnection(vcEnv) }
+
+        let vcOnly = try Client(
+            tasks: standardTasks(),
+            environment: ["AI_GATEWAY_API_KEY": "vc-env"],
+            transport: MockTransport.rejecting(),
+        )
+        #expect(try vcOnly.status(for: vcEnv).keyAvailable)
+        #expect(try !vcOnly.status(for: envSettings).keyAvailable)
+        await expectFailure(failing(.missingKey), "or missing") { try await vcOnly.testConnection(envSettings) }
+
+        let transport = MockTransport { request in
+            if request.url.host == "ai-gateway.vercel.sh" {
+                #expect(request.url.path == "/v1/credits")
+                #expect(request.headers["Authorization"] == "Bearer vc-env")
+                return HTTPResponse(statusCode: 200, body: Data(#"{"balance":"4.0","total_used":"1.0"}"#.utf8))
+            }
+            #expect(request.url.host == "openrouter.ai")
+            #expect(request.url.path == "/api/v1/key")
+            #expect(request.headers["Authorization"] == "Bearer or-env")
+            return acceptedKey
+        }
+        let both = try Client(
+            tasks: standardTasks(),
+            environment: ["OPENROUTER_API_KEY": "or-env", "AI_GATEWAY_API_KEY": "vc-env"],
+            transport: transport,
+        )
+        try await both.testConnection(envSettings)
+        try await both.testConnection(vcEnv)
+        #expect(transport.requests.count == 2)
+
+        let store = InMemoryKeyStore([.openrouter: "or-app"])
+        let vcApp = ConnectionSettings(provider: .vercel, credentialSource: .appKey)
+        let configureTransport = MockTransport { request in
+            #expect(request.url.absoluteString == "https://ai-gateway.vercel.sh/v1/credits")
+            #expect(request.headers["Authorization"] == "Bearer vc-app")
+            return HTTPResponse(statusCode: 200, body: Data(#"{"balance":10}"#.utf8))
+        }
+        let storeClient = try Client(
+            tasks: standardTasks(), keyStore: store, environment: [:], transport: configureTransport,
+        )
+        #expect(try await storeClient.configure(vcApp, apiKey: "vc-app") == vcApp)
+        #expect(try store.getKey(for: .openrouter) == "or-app")
+        #expect(try store.getKey(for: .vercel) == "vc-app")
+
+        let rejectingStore = RecordingStore(failing: true)
+        let pinned = try Client(
+            tasks: standardTasks(), keyStore: rejectingStore, environment: [:], transport: MockTransport.rejecting(),
+        )
+        await expectFailure(failing(.invalidTask), "vc complete") {
+            try await pinned.complete(vcApp, task: "labels", messages: syntheticMessages)
+        }
+        await expectFailure(failing(.invalidTask), "vc embed") {
+            try await pinned.embed(vcApp, task: "labels", texts: ["t"])
+        }
+        await expectFailure(failing(.invalidTask), "vc rerank") {
+            try await pinned.rerank(vcApp, task: "labels", query: "q", documents: ["d"])
+        }
+        await expectFailure(failing(.invalidTask), "vc modelInfo") {
+            try await pinned.modelInfo(provider: .vercel, task: "labels")
+        }
+        #expect(rejectingStore.actions.isEmpty)
+    }
+
+    @Test func vercelPrivacyOptionsReachEmbedAndRerank() async throws {
+        let recorded = OSAllocatedUnfairLock<[(JSONValue?, Bool)]>(initialState: [])
+        let body = Data(#"{"error":{"type":"no_zdr_providers_available","message":"x"}}"#.utf8)
+        let transport = MockTransport { request in
+            let payload = try sentPayload(request).objectValue
+            recorded.withLock {
+                $0.append((payload?["providerOptions"], payload?.containsExactKey("provider") == true))
+            }
+            return HTTPResponse(statusCode: 400, body: body)
+        }
+        let vcEnv = ConnectionSettings(provider: .vercel, credentialSource: .environment)
+        let tasks = try [
+            ModelTask(name: "zdr", model: .models([.vercel: pinnedModel]), privacy: .zdr),
+            ModelTask(name: "deny", model: .models([.vercel: pinnedModel]), privacy: .noTraining),
+            ModelTask(name: "plain", model: .models([.vercel: pinnedModel])),
+        ]
+        let client = try Client(tasks: tasks, environment: ["AI_GATEWAY_API_KEY": syntheticKey], transport: transport)
+        let expected: [(String, JSONValue?)] = [
+            ("deny", ["gateway": ["disallowPromptTraining": true]]),
+            ("plain", nil),
+            ("zdr", ["gateway": ["zeroDataRetention": true]]),
+        ]
+        for (name, options) in expected {
+            let calls: [() async throws -> Void] = [
+                { _ = try await client.embed(vcEnv, task: name, texts: ["t"]) },
+                { _ = try await client.rerank(vcEnv, task: name, query: "q", documents: ["d"]) },
+            ]
+            for call in calls {
+                recorded.withLock { $0 = [] }
+                await expectFailure(failing(.privacyUnavailable, statusCode: 400), name, call)
+                let seen = recorded.withLock { $0 }
+                #expect(seen.count == 1 && seen[0].0 == options && !seen[0].1, "\(name)")
+            }
+        }
+    }
+
+    @Test func vercelAnonymousCatalogErrorsRemapped() async throws {
+        for status in [401, 402, 403] {
+            let client = try Client(transport: ThrowingTransport(error: CamlockError(.timeout, statusCode: status)))
+            await expectFailure(CamlockError(.providerError, statusCode: status), "vercel \(status)") {
+                try await client.listModels(provider: .vercel, kind: .completion)
+            }
+        }
+    }
 }

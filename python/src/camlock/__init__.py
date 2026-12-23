@@ -2,6 +2,7 @@ from ._json import REJECTS_DUPLICATE_JSON_KEYS
 from .cli import configure_cli
 from .client import Client
 from .contracts import (
+    AccountCreditsStatus,
     BatchCounts,
     BatchJob,
     BatchRequest,
@@ -14,6 +15,7 @@ from .contracts import (
     CredentialSource,
     Decision,
     Embeddings,
+    KeyLimitStatus,
     KeyStatus,
     KeyStore,
     Message,
@@ -37,6 +39,7 @@ from .keyring_store import KeyringStore
 
 __all__ = [
     "REJECTS_DUPLICATE_JSON_KEYS",
+    "AccountCreditsStatus",
     "BatchCounts",
     "BatchJob",
     "BatchRequest",
@@ -52,6 +55,7 @@ __all__ = [
     "Decision",
     "Embeddings",
     "ErrorCode",
+    "KeyLimitStatus",
     "KeyStatus",
     "KeyStore",
     "KeyringStore",

@@ -1,6 +1,7 @@
 # Camlock
 
-Camlock gives applications named model tasks and explicit OpenRouter connections. The shared
+Camlock gives applications named model tasks and explicit model-provider connections (OpenRouter
+and Vercel AI Gateway). The shared
 contract and synthetic fixtures live in `spec/`; the Python package lives in `python/`, the
 Swift package in `swift/` (read `swift/AGENTS.md` first), the TypeScript package in
 `typescript/` (read `typescript/AGENTS.md` first), and the Rust crate in `rust/` (read
@@ -62,7 +63,7 @@ every push to main, so a release tag is never the first run of a check.
 ## Conventions
 
 - Tests and the package check use synthetic HTTP responses and an in-memory credential backend.
-  Never call OpenRouter or a real credential store from tests.
+  Never call live providers or a real credential store from tests.
 - Error messages never include keys, prompts or raw provider responses.
 - Commits: `feat:`, `fix:` or `chore:`, no scope, one short clause, no body.
 - Comments: none by default; one terse line for a non-obvious invariant or workaround.

@@ -1,9 +1,9 @@
 # Camlock for Rust
 
 The `camlock` crate is the Rust implementation of Camlock: named model tasks and explicit
-OpenRouter connections for applications. It targets Rust edition 2024 and provides a
-synchronous API backed by `ureq` (with `rustls`), plus an optional `HttpTransport` trait
-for custom or sans-IO integrations.
+model-provider connections (OpenRouter and Vercel AI Gateway) for applications. It targets Rust
+edition 2024 and provides a synchronous API backed by `ureq` (with `rustls`), plus an optional
+`HttpTransport` trait for custom or sans-IO integrations.
 
 ## Installation
 
@@ -53,6 +53,32 @@ values with a stable `code()` and optional `status_code()` and `retry_after()`.
 
 Pass `ClientOptions` to `Client::with_options` to inject a custom `KeyStore`
 (`InMemoryKeyStore` or `KeyringStore`), environment lookup (`EnvLookup`), or `HttpTransport`.
+
+## Providers and KeyStatus
+
+- **OpenRouter** (`Provider::OpenRouter`, `OPENROUTER_API_KEY`, key page
+  `https://openrouter.ai/settings/keys`): supports `test_connection`, `key_status`, `complete`,
+  `decide`, `choose`, `embed`, `rerank`, `submit_batch`, `batch_status`, `batch_results`,
+  `cancel_batch`, `delete_batch`, `model_info`, and `list_models`.
+- **Vercel AI Gateway** (`Provider::Vercel`, `AI_GATEWAY_API_KEY`, key page
+  `https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai%2Fapi-keys`): supports `test_connection`,
+  `key_status`, `complete`, `embed`, `rerank`, `model_info`, and `list_models`. Calling
+  `decide`, `choose`, or any batch method with `Provider::Vercel` returns
+  `ErrorCode::InvalidRequest`.
+
+`key_status` returns `KeyStatus` (`#[non_exhaustive]`):
+
+```rust
+match client.key_status(&settings)? {
+    camlock::KeyStatus::KeyLimit(limit) => println!("{:?}", limit.remaining),
+    camlock::KeyStatus::AccountCredits(credits) => println!("{:?}", credits.balance),
+    _ => {}
+}
+```
+
+`KeyStatus::KeyLimit(KeyLimitStatus)` is returned for OpenRouter (`limit`, `remaining`,
+`limit_reset`, `usage`, `expires_at`); `KeyStatus::AccountCredits(AccountCreditsStatus)` is
+returned for Vercel AI Gateway (`balance`, `total_used`).
 
 ## Keyring caveat
 

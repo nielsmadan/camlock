@@ -1,10 +1,14 @@
 import Foundation
 
 public struct Client: Sendable {
+    private static let envVars = Dictionary(uniqueKeysWithValues: providers().map { ($0.provider, $0.envVar) })
+
     let tasks: [ExactString: ModelTask]
     let keyStore: (any KeyStore)?
     let environment: @Sendable (String) -> String?
+    let limits: ValidationLimits
     let openRouter: OpenRouter
+    let vercel: Vercel
 
     public init(
         tasks: [ModelTask] = [],
@@ -30,10 +34,13 @@ public struct Client: Sendable {
         tasks: [ModelTask], keyStore: (any KeyStore)?, environment: (@Sendable (String) -> String?)?,
         transport: (any HTTPTransport)?, limits: ValidationLimits,
     ) throws {
+        let resolvedTransport = transport ?? URLSessionTransport()
         self.tasks = try buildTaskRegistry(tasks)
         self.keyStore = keyStore
         self.environment = environment ?? { getenv($0).map { String(cString: $0) } }
-        openRouter = OpenRouter(transport: transport ?? URLSessionTransport(), limits: limits)
+        self.limits = limits
+        openRouter = OpenRouter(transport: resolvedTransport, limits: limits)
+        vercel = Vercel(transport: resolvedTransport, limits: limits)
     }
 
     public var canSaveKeys: Bool {
@@ -53,12 +60,15 @@ public struct Client: Sendable {
             throw CamlockError(.invalidRequest)
         }
         let key = try await requireKey(apiKey == nil ? loadKey(settings) : apiKey)
-        try await openRouter.verifyKey(key)
+        try await verifyKey(key, for: settings.provider)
     }
 
     public func keyStatus(_ settings: ConnectionSettings) async throws -> KeyStatus {
         let key = try await requireKey(loadKey(settings))
-        return try await openRouter.keyStatus(key)
+        return switch settings.provider {
+        case .openrouter: try await openRouter.keyStatus(key)
+        case .vercel: try await vercel.keyStatus(key)
+        }
     }
 
     public func configure(_ settings: ConnectionSettings, apiKey: String? = nil) async throws -> ConnectionSettings {
@@ -69,7 +79,7 @@ public struct Client: Sendable {
         case .appKey:
             let store = try requireStore()
             let key = try requireKey(apiKey)
-            try await openRouter.verifyKey(key)
+            try await verifyKey(key, for: settings.provider)
             do {
                 try await offCooperativePool { try store.setKey(key, for: settings.provider) }
             } catch {
@@ -83,14 +93,20 @@ public struct Client: Sendable {
         let registered = try requireTask(task)
         try validateTimeout(timeout)
         let model = try registered.resolveModel(for: provider)
-        return try await openRouter.modelInfo(model: model, timeout: timeout, privacy: registered.privacy)
+        return switch provider {
+        case .openrouter: try await openRouter.modelInfo(model: model, timeout: timeout, privacy: registered.privacy)
+        case .vercel: try await vercel.modelInfo(model: model, timeout: timeout, privacy: registered.privacy)
+        }
     }
 
     public func listModels(
-        provider _: Provider, kind: RequestKind, privacy: Privacy = .standard, timeout: TimeInterval = 30,
+        provider: Provider, kind: RequestKind, privacy: Privacy = .standard, timeout: TimeInterval = 30,
     ) async throws -> [ModelInfo] {
         try validateTimeout(timeout)
-        return try await openRouter.listModels(kind: kind, privacy: privacy, timeout: timeout)
+        return switch provider {
+        case .openrouter: try await openRouter.listModels(kind: kind, privacy: privacy, timeout: timeout)
+        case .vercel: try await vercel.listModels(kind: kind, privacy: privacy, timeout: timeout)
+        }
     }
 
     public func complete(
@@ -107,19 +123,27 @@ public struct Client: Sendable {
         }
         var prepared: PreparedSchema?
         if let schema {
-            prepared = try await prepareSchema(schema, limits: openRouter.limits)
+            prepared = try await prepareSchema(schema, limits: limits)
         }
         let key = try await requireKey(loadKey(settings))
-        return try await openRouter.complete(
-            OpenRouterCall(apiKey: key, model: model, timeout: timeout, privacy: registered.privacy),
-            messages: messages, schema: prepared, reasoningEffort: reasoningEffort, maxTokens: maxTokens,
-        )
+        let call = ProviderCall(apiKey: key, model: model, timeout: timeout, privacy: registered.privacy)
+        return switch settings.provider {
+        case .openrouter:
+            try await openRouter.complete(
+                call, messages: messages, schema: prepared, reasoningEffort: reasoningEffort, maxTokens: maxTokens,
+            )
+        case .vercel:
+            try await vercel.complete(
+                call, messages: messages, schema: prepared, reasoningEffort: reasoningEffort, maxTokens: maxTokens,
+            )
+        }
     }
 
     public func decide(
         _ settings: ConnectionSettings, task: String, state: String,
         questions: [String: String], timeout: TimeInterval = 10,
     ) async throws -> Decision {
+        try requireOpenRouter(settings.provider)
         let registered = try requireTask(task, allowSize: false)
         let model = try registered.resolveModel(for: settings.provider)
         try validateTimeout(timeout)
@@ -131,7 +155,7 @@ public struct Client: Sendable {
             .map { (name: $0.key, instructions: $0.value) }
         let key = try await requireKey(loadKey(settings))
         return try await openRouter.decide(
-            OpenRouterCall(apiKey: key, model: model, timeout: timeout, privacy: registered.privacy),
+            ProviderCall(apiKey: key, model: model, timeout: timeout, privacy: registered.privacy),
             state: state, questions: ordered,
         )
     }
@@ -140,6 +164,7 @@ public struct Client: Sendable {
         _ settings: ConnectionSettings, task: String, state: String,
         instructions: String, options: [ChoiceOption], timeout: TimeInterval = 10,
     ) async throws -> Choice {
+        try requireOpenRouter(settings.provider)
         let registered = try requireTask(task, allowSize: false)
         let model = try registered.resolveModel(for: settings.provider)
         try validateTimeout(timeout)
@@ -152,7 +177,7 @@ public struct Client: Sendable {
         }
         let key = try await requireKey(loadKey(settings))
         return try await openRouter.choose(
-            OpenRouterCall(apiKey: key, model: model, timeout: timeout, privacy: registered.privacy),
+            ProviderCall(apiKey: key, model: model, timeout: timeout, privacy: registered.privacy),
             state: state, instructions: instructions, options: options,
         )
     }
@@ -172,10 +197,11 @@ public struct Client: Sendable {
             try requireNonblank(inputType)
         }
         let key = try await requireKey(loadKey(settings))
-        return try await openRouter.embed(
-            OpenRouterCall(apiKey: key, model: model, timeout: timeout, privacy: registered.privacy),
-            texts: texts, dimensions: dimensions, inputType: inputType,
-        )
+        let call = ProviderCall(apiKey: key, model: model, timeout: timeout, privacy: registered.privacy)
+        return switch settings.provider {
+        case .openrouter: try await openRouter.embed(call, texts: texts, dimensions: dimensions, inputType: inputType)
+        case .vercel: try await vercel.embed(call, texts: texts, dimensions: dimensions, inputType: inputType)
+        }
     }
 
     public func rerank(
@@ -189,10 +215,11 @@ public struct Client: Sendable {
         try requireTexts(documents)
         let limit = try positiveInt(topN)
         let key = try await requireKey(loadKey(settings))
-        return try await openRouter.rerank(
-            OpenRouterCall(apiKey: key, model: model, timeout: timeout, privacy: registered.privacy),
-            query: query, documents: documents, topN: limit,
-        )
+        let call = ProviderCall(apiKey: key, model: model, timeout: timeout, privacy: registered.privacy)
+        return switch settings.provider {
+        case .openrouter: try await openRouter.rerank(call, query: query, documents: documents, topN: limit)
+        case .vercel: try await vercel.rerank(call, query: query, documents: documents, topN: limit)
+        }
     }
 
     public func submitBatch(
@@ -200,6 +227,7 @@ public struct Client: Sendable {
         schema: JSONObject? = nil, reasoningEffort: ReasoningEffort? = nil,
         maxOutputTokens: Int? = nil, timeout: TimeInterval = 60,
     ) async throws -> BatchJob {
+        try requireOpenRouter(settings.provider)
         let registered = try requireTask(task)
         try validateTimeout(timeout)
         let maxTokens = try positiveInt(maxOutputTokens)
@@ -208,11 +236,11 @@ public struct Client: Sendable {
         let items = try batchItems(requests, reasoningEffort: reasoningEffort, maxTokens: maxTokens)
         var prepared: PreparedSchema?
         if let schema {
-            prepared = try await prepareSchema(schema, limits: openRouter.limits)
+            prepared = try await prepareSchema(schema, limits: limits)
         }
         let key = try await requireKey(loadKey(settings))
         return try await openRouter.submitBatch(
-            OpenRouterCall(apiKey: key, model: model, timeout: timeout, privacy: registered.privacy),
+            ProviderCall(apiKey: key, model: model, timeout: timeout, privacy: registered.privacy),
             items: items, schema: prepared,
         )
     }
@@ -220,6 +248,7 @@ public struct Client: Sendable {
     public func batchStatus(
         _ settings: ConnectionSettings, batchID: String, timeout: TimeInterval = 10,
     ) async throws -> BatchJob {
+        try requireOpenRouter(settings.provider)
         let (key, validated) = try await batchCall(settings, batchID: batchID, timeout: timeout)
         return try await openRouter.batchStatus(apiKey: key, batchID: validated, timeout: timeout)
     }
@@ -228,6 +257,7 @@ public struct Client: Sendable {
         _ settings: ConnectionSettings, batchID: String, schema: JSONObject? = nil,
         cursor: String? = nil, limit: Int? = nil, timeout: TimeInterval = 60,
     ) async throws -> BatchResultsPage {
+        try requireOpenRouter(settings.provider)
         let validated = try validateBatchID(batchID)
         try validateTimeout(timeout)
         if let cursor {
@@ -238,7 +268,7 @@ public struct Client: Sendable {
         }
         var prepared: PreparedSchema?
         if let schema {
-            prepared = try await prepareSchema(schema, limits: openRouter.limits)
+            prepared = try await prepareSchema(schema, limits: limits)
         }
         let key = try await requireKey(loadKey(settings))
         return try await openRouter.batchResults(
@@ -249,13 +279,29 @@ public struct Client: Sendable {
     public func cancelBatch(
         _ settings: ConnectionSettings, batchID: String, timeout: TimeInterval = 10,
     ) async throws -> BatchJob {
+        try requireOpenRouter(settings.provider)
         let (key, validated) = try await batchCall(settings, batchID: batchID, timeout: timeout)
         return try await openRouter.cancelBatch(apiKey: key, batchID: validated, timeout: timeout)
     }
 
     public func deleteBatch(_ settings: ConnectionSettings, batchID: String, timeout: TimeInterval = 10) async throws {
+        try requireOpenRouter(settings.provider)
         let (key, validated) = try await batchCall(settings, batchID: batchID, timeout: timeout)
         try await openRouter.deleteBatch(apiKey: key, batchID: validated, timeout: timeout)
+    }
+
+    private func verifyKey(_ key: String, for provider: Provider) async throws {
+        switch provider {
+        case .openrouter: try await openRouter.verifyKey(key)
+        case .vercel: try await vercel.verifyKey(key)
+        }
+    }
+
+    private func requireOpenRouter(_ provider: Provider) throws {
+        switch provider {
+        case .openrouter: break
+        case .vercel: throw CamlockError(.invalidRequest)
+        }
     }
 
     private func batchCall(
@@ -296,7 +342,10 @@ public struct Client: Sendable {
     func selectedKey(_ settings: ConnectionSettings) throws -> String? {
         switch settings.credentialSource {
         case .environment:
-            return environment(providers()[0].envVar)
+            guard let envVar = Self.envVars[settings.provider] else {
+                throw CamlockError(.invalidSettings)
+            }
+            return environment(envVar)
         case .appKey:
             let store = try requireStore()
             do {

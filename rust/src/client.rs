@@ -10,10 +10,12 @@ use crate::contracts::{
     SubmitBatchOptions, Task, providers,
 };
 use crate::error::{CamlockError, ErrorCode, Result};
+use crate::internal::http::{self, ProviderCall};
 use crate::internal::is_blank;
+use crate::internal::openrouter;
 use crate::internal::openrouter::batch::BatchItem;
-use crate::internal::openrouter::{self, OpenRouterCall};
 use crate::internal::schema::{PreparedSchema, prepare_schema};
+use crate::internal::vercel;
 use crate::store::KeyStore;
 use crate::transport::HttpTransport;
 #[cfg(feature = "ureq")]
@@ -98,13 +100,18 @@ impl Client {
             None => self.selected_key(*settings)?,
         };
         let key = require_key(selected.as_deref())?;
-        openrouter::operations::verify_key(self.transport.as_ref(), key)
+        self.verify_key(settings.provider, key)
     }
 
     pub fn key_status(&self, settings: &Settings) -> Result<KeyStatus> {
         let selected = self.selected_key(*settings)?;
         let key = require_key(selected.as_deref())?;
-        openrouter::operations::key_status(self.transport.as_ref(), key)
+        match settings.provider {
+            Provider::OpenRouter => {
+                openrouter::operations::key_status(self.transport.as_ref(), key)
+            }
+            Provider::Vercel => vercel::operations::key_status(self.transport.as_ref(), key),
+        }
     }
 
     pub fn configure(&self, settings: &Settings, api_key: Option<&str>) -> Result<Settings> {
@@ -114,7 +121,7 @@ impl Client {
         }
         let store = self.require_store()?;
         let key = require_key(api_key)?;
-        openrouter::operations::verify_key(self.transport.as_ref(), key)?;
+        self.verify_key(settings.provider, key)?;
         store
             .set_key(settings.provider, key)
             .map_err(|_| CamlockError::new(ErrorCode::StoreUnavailable))?;
@@ -128,14 +135,19 @@ impl Client {
         timeout: Option<Duration>,
     ) -> Result<ModelInfo> {
         let registered = self.require_task(task, true)?;
-        let timeout = validate_timeout(timeout, openrouter::MODEL_INFO_TIMEOUT)?;
+        let timeout = validate_timeout(timeout, http::MODEL_INFO_TIMEOUT)?;
         let model = registered.resolve_model(provider)?;
-        openrouter::catalog::model_info(
-            self.transport.as_ref(),
-            &model,
-            timeout,
-            registered.privacy(),
-        )
+        match provider {
+            Provider::OpenRouter => openrouter::catalog::model_info(
+                self.transport.as_ref(),
+                &model,
+                timeout,
+                registered.privacy(),
+            ),
+            Provider::Vercel => {
+                vercel::catalog::model_info(self.transport.as_ref(), &model, timeout)
+            }
+        }
     }
 
     #[allow(clippy::needless_pass_by_value)]
@@ -145,9 +157,21 @@ impl Client {
         kind: RequestKind,
         options: ListModelsOptions,
     ) -> Result<Vec<ModelInfo>> {
-        let Provider::OpenRouter = provider;
-        let timeout = validate_timeout(options.timeout, openrouter::LIST_MODELS_TIMEOUT)?;
-        openrouter::catalog::list_models(self.transport.as_ref(), kind, options.privacy, timeout)
+        let timeout = validate_timeout(options.timeout, http::LIST_MODELS_TIMEOUT)?;
+        match provider {
+            Provider::OpenRouter => openrouter::catalog::list_models(
+                self.transport.as_ref(),
+                kind,
+                options.privacy,
+                timeout,
+            ),
+            Provider::Vercel => vercel::catalog::list_models(
+                self.transport.as_ref(),
+                kind,
+                options.privacy,
+                timeout,
+            ),
+        }
     }
 
     #[allow(clippy::needless_pass_by_value)]
@@ -159,27 +183,37 @@ impl Client {
         options: CompleteOptions,
     ) -> Result<Completion> {
         let registered = self.require_task(task, true)?;
-        let timeout = validate_timeout(options.timeout, openrouter::COMPLETE_TIMEOUT)?;
+        let timeout = validate_timeout(options.timeout, http::COMPLETE_TIMEOUT)?;
         let max_tokens = validate_positive_u64(options.max_output_tokens)?;
         let model = registered.resolve_model(settings.provider)?;
         validate_messages(messages)?;
         let prepared = prepare_optional_schema(options.schema.as_ref())?;
         let selected = self.selected_key(*settings)?;
         let key = require_key(selected.as_deref())?;
-        let call = OpenRouterCall {
+        let call = ProviderCall {
             api_key: key,
             model: &model,
             timeout,
             privacy: registered.privacy(),
         };
-        openrouter::operations::complete(
-            self.transport.as_ref(),
-            &call,
-            messages,
-            prepared.as_ref(),
-            options.reasoning_effort,
-            max_tokens,
-        )
+        match settings.provider {
+            Provider::OpenRouter => openrouter::operations::complete(
+                self.transport.as_ref(),
+                &call,
+                messages,
+                prepared.as_ref(),
+                options.reasoning_effort,
+                max_tokens,
+            ),
+            Provider::Vercel => vercel::operations::complete(
+                self.transport.as_ref(),
+                &call,
+                messages,
+                prepared.as_ref(),
+                options.reasoning_effort,
+                max_tokens,
+            ),
+        }
     }
 
     #[allow(clippy::needless_pass_by_value)]
@@ -191,13 +225,14 @@ impl Client {
         questions: &BTreeMap<String, String>,
         options: DecideOptions,
     ) -> Result<Decision> {
+        ensure_openrouter(settings.provider)?;
         let registered = self.require_task(task, false)?;
-        let timeout = validate_timeout(options.timeout, openrouter::DECIDE_TIMEOUT)?;
+        let timeout = validate_timeout(options.timeout, http::DECIDE_TIMEOUT)?;
         let model = registered.resolve_model(settings.provider)?;
         validate_decision_questions(questions)?;
         let selected = self.selected_key(*settings)?;
         let key = require_key(selected.as_deref())?;
-        let call = OpenRouterCall {
+        let call = ProviderCall {
             api_key: key,
             model: &model,
             timeout,
@@ -216,14 +251,15 @@ impl Client {
         options: &[ChoiceOption],
         call_options: ChooseOptions,
     ) -> Result<Choice> {
+        ensure_openrouter(settings.provider)?;
         let registered = self.require_task(task, false)?;
-        let timeout = validate_timeout(call_options.timeout, openrouter::CHOOSE_TIMEOUT)?;
+        let timeout = validate_timeout(call_options.timeout, http::CHOOSE_TIMEOUT)?;
         let model = registered.resolve_model(settings.provider)?;
         validate_nonblank(instructions)?;
         validate_choice_options(options)?;
         let selected = self.selected_key(*settings)?;
         let key = require_key(selected.as_deref())?;
-        let call = OpenRouterCall {
+        let call = ProviderCall {
             api_key: key,
             model: &model,
             timeout,
@@ -241,7 +277,7 @@ impl Client {
         options: EmbedOptions,
     ) -> Result<Embeddings> {
         let registered = self.require_task(task, false)?;
-        let timeout = validate_timeout(options.timeout, openrouter::EMBED_TIMEOUT)?;
+        let timeout = validate_timeout(options.timeout, http::EMBED_TIMEOUT)?;
         let model = registered.resolve_model(settings.provider)?;
         validate_nonempty_texts(texts)?;
         validate_embedding_dimensions(options.dimensions)?;
@@ -250,19 +286,28 @@ impl Client {
         }
         let selected = self.selected_key(*settings)?;
         let key = require_key(selected.as_deref())?;
-        let call = OpenRouterCall {
+        let call = ProviderCall {
             api_key: key,
             model: &model,
             timeout,
             privacy: registered.privacy(),
         };
-        openrouter::operations::embed(
-            self.transport.as_ref(),
-            &call,
-            texts,
-            options.dimensions,
-            options.input_type.as_deref(),
-        )
+        match settings.provider {
+            Provider::OpenRouter => openrouter::operations::embed(
+                self.transport.as_ref(),
+                &call,
+                texts,
+                options.dimensions,
+                options.input_type.as_deref(),
+            ),
+            Provider::Vercel => vercel::operations::embed(
+                self.transport.as_ref(),
+                &call,
+                texts,
+                options.dimensions,
+                options.input_type.as_deref(),
+            ),
+        }
     }
 
     #[allow(clippy::needless_pass_by_value)]
@@ -275,26 +320,35 @@ impl Client {
         options: RerankOptions,
     ) -> Result<Ranking> {
         let registered = self.require_task(task, false)?;
-        let timeout = validate_timeout(options.timeout, openrouter::RERANK_TIMEOUT)?;
+        let timeout = validate_timeout(options.timeout, http::RERANK_TIMEOUT)?;
         let model = registered.resolve_model(settings.provider)?;
         validate_nonblank(query)?;
         validate_nonempty_texts(documents)?;
         validate_positive_usize(options.top_n)?;
         let selected = self.selected_key(*settings)?;
         let key = require_key(selected.as_deref())?;
-        let call = OpenRouterCall {
+        let call = ProviderCall {
             api_key: key,
             model: &model,
             timeout,
             privacy: registered.privacy(),
         };
-        openrouter::operations::rerank(
-            self.transport.as_ref(),
-            &call,
-            query,
-            documents,
-            options.top_n,
-        )
+        match settings.provider {
+            Provider::OpenRouter => openrouter::operations::rerank(
+                self.transport.as_ref(),
+                &call,
+                query,
+                documents,
+                options.top_n,
+            ),
+            Provider::Vercel => vercel::operations::rerank(
+                self.transport.as_ref(),
+                &call,
+                query,
+                documents,
+                options.top_n,
+            ),
+        }
     }
 
     #[allow(clippy::needless_pass_by_value)]
@@ -305,8 +359,9 @@ impl Client {
         requests: &[BatchRequest],
         options: SubmitBatchOptions,
     ) -> Result<BatchJob> {
+        ensure_openrouter(settings.provider)?;
         let registered = self.require_task(task, true)?;
-        let timeout = validate_timeout(options.timeout, openrouter::SUBMIT_BATCH_TIMEOUT)?;
+        let timeout = validate_timeout(options.timeout, http::SUBMIT_BATCH_TIMEOUT)?;
         let default_max_tokens = validate_positive_u64(options.max_output_tokens)?;
         let model = registered.resolve_model(settings.provider)?;
         openrouter::batch::validate_batch_privacy(registered.privacy())?;
@@ -315,7 +370,7 @@ impl Client {
         let prepared = prepare_optional_schema(options.schema.as_ref())?;
         let selected = self.selected_key(*settings)?;
         let key = require_key(selected.as_deref())?;
-        let call = OpenRouterCall {
+        let call = ProviderCall {
             api_key: key,
             model: &model,
             timeout,
@@ -330,12 +385,9 @@ impl Client {
         batch_id: &str,
         timeout: Option<Duration>,
     ) -> Result<BatchJob> {
-        let (key, timeout) = self.batch_call_args(
-            *settings,
-            batch_id,
-            timeout,
-            openrouter::BATCH_STATUS_TIMEOUT,
-        )?;
+        ensure_openrouter(settings.provider)?;
+        let (key, timeout) =
+            self.batch_call_args(*settings, batch_id, timeout, http::BATCH_STATUS_TIMEOUT)?;
         openrouter::batch::batch_status(self.transport.as_ref(), &key, batch_id, timeout)
     }
 
@@ -346,8 +398,9 @@ impl Client {
         batch_id: &str,
         options: BatchResultsOptions,
     ) -> Result<BatchResultsPage> {
+        ensure_openrouter(settings.provider)?;
         openrouter::batch::validate_batch_id(batch_id)?;
-        let timeout = validate_timeout(options.timeout, openrouter::BATCH_RESULTS_TIMEOUT)?;
+        let timeout = validate_timeout(options.timeout, http::BATCH_RESULTS_TIMEOUT)?;
         if let Some(cursor) = options.cursor.as_deref() {
             validate_nonblank(cursor)?;
         }
@@ -372,12 +425,9 @@ impl Client {
         batch_id: &str,
         timeout: Option<Duration>,
     ) -> Result<BatchJob> {
-        let (key, timeout) = self.batch_call_args(
-            *settings,
-            batch_id,
-            timeout,
-            openrouter::CANCEL_BATCH_TIMEOUT,
-        )?;
+        ensure_openrouter(settings.provider)?;
+        let (key, timeout) =
+            self.batch_call_args(*settings, batch_id, timeout, http::CANCEL_BATCH_TIMEOUT)?;
         openrouter::batch::cancel_batch(self.transport.as_ref(), &key, batch_id, timeout)
     }
 
@@ -387,13 +437,19 @@ impl Client {
         batch_id: &str,
         timeout: Option<Duration>,
     ) -> Result<()> {
-        let (key, timeout) = self.batch_call_args(
-            *settings,
-            batch_id,
-            timeout,
-            openrouter::DELETE_BATCH_TIMEOUT,
-        )?;
+        ensure_openrouter(settings.provider)?;
+        let (key, timeout) =
+            self.batch_call_args(*settings, batch_id, timeout, http::DELETE_BATCH_TIMEOUT)?;
         openrouter::batch::delete_batch(self.transport.as_ref(), &key, batch_id, timeout)
+    }
+
+    fn verify_key(&self, provider: Provider, api_key: &str) -> Result<()> {
+        match provider {
+            Provider::OpenRouter => {
+                openrouter::operations::verify_key(self.transport.as_ref(), api_key)
+            }
+            Provider::Vercel => vercel::operations::verify_key(self.transport.as_ref(), api_key),
+        }
     }
 
     fn batch_call_args(
@@ -443,6 +499,13 @@ impl Client {
         store
             .get_key(settings.provider)
             .map_err(|_| CamlockError::new(ErrorCode::StoreUnavailable))
+    }
+}
+
+const fn ensure_openrouter(provider: Provider) -> Result<()> {
+    match provider {
+        Provider::OpenRouter => Ok(()),
+        Provider::Vercel => Err(CamlockError::new(ErrorCode::InvalidRequest)),
     }
 }
 

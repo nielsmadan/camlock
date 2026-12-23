@@ -59,10 +59,10 @@ func validateBatchID(_ batchID: String) throws -> String {
 }
 
 extension OpenRouter {
-    func submitBatch(_ call: OpenRouterCall, items: [BatchItem], schema: PreparedSchema?) async throws -> BatchJob {
+    func submitBatch(_ call: ProviderCall, items: [BatchItem], schema: PreparedSchema?) async throws -> BatchJob {
         try validateBatchPrivacy(call.privacy)
         let entries: [JSONValue] = items.map { item in
-            let body = Self.completionBody(
+            let body = completionBody(
                 model: call.model, messages: item.messages, schema: schema, reasoningEffort: item.reasoningEffort,
                 maxTokens: item.maxTokens,
             )
@@ -144,7 +144,7 @@ extension OpenRouter {
         apiKey: String, method: HTTPMethod, path: String, timeout: TimeInterval, remap: [Int: ErrorCode],
         payload: JSONObject? = nil, query: [(name: String, value: String)] = [],
         isEmbeddedError: (@Sendable (JSONObject) -> Bool)? = nil,
-    ) async throws -> OpenRouterResult {
+    ) async throws -> ProviderResult {
         do {
             return try await request(
                 apiKey: apiKey, method: method, path: path, timeout: timeout, payload: payload, query: query,
@@ -276,7 +276,7 @@ extension OpenRouter {
             return BatchResult(id: id, completion: nil, error: code, statusCode: status)
         }
         do {
-            let (model, text) = try completionFields(body, status: status)
+            let (model, text) = try completionFields(body, status: status, errorMapper: Self.providerError)
             let parsed = try await validator?.validate(text: text, statusCode: status)
             let completion = Completion(
                 provider: .openrouter, model: model, text: text, parsed: parsed, usage: completionUsage(body),

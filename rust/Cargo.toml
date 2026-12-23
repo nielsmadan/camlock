@@ -27,11 +27,11 @@ unimplemented = "deny"
 name = "camlock"
 version.workspace = true
 edition.workspace = true
-description = "Named model tasks and explicit OpenRouter connections for applications"
+description = "Named model tasks and explicit model-provider connections for applications"
 readme = "README.md"
 license = "MIT"
 repository = "https://github.com/nielsmadan/camlock"
-keywords = ["openrouter", "llm", "ai", "json-schema"]
+keywords = ["openrouter", "vercel", "llm", "ai", "json-schema"]
 categories = ["api-bindings", "web-programming::http-client"]
 include = ["LICENSE", "README.md", "Cargo.toml", "src/**"]
 

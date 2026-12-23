@@ -21,6 +21,7 @@ import {
 } from '../src/internal/http.js';
 import { OpenRouter, type OpenRouterCall } from '../src/internal/openrouter.js';
 import { prepareSchema, STANDARD_LIMITS } from '../src/internal/schema/index.js';
+import { Vercel } from '../src/internal/vercel.js';
 
 const encoder = new TextEncoder();
 const BODY_LIMIT_BYTES = 16 * 1024 * 1024;
@@ -757,7 +758,7 @@ describe('OpenRouter operations', () => {
       }).response,
     );
     const status = await new OpenRouter({ fetch: keyFetch }).keyStatus('sk-or-v1-x');
-    expect(status).toMatchObject({ limit: null, remaining: 0, usage: 2 });
+    expect(status).toMatchObject({ kind: 'key_limit', limit: null, remaining: 0, usage: 2 });
 
     let calls = 0;
     const catalog: FetchLike = () => {
@@ -844,5 +845,24 @@ describe('platform Response objects', () => {
       statusCode: 429,
       retryAfter: 2.5,
     });
+  });
+});
+
+describe('Vercel unsupported adapter methods', () => {
+  it('return rejected promises instead of throwing synchronously', async () => {
+    const adapter = new Vercel({ fetch: respondWith(fakeResponse().response) });
+    const pending = [
+      adapter.decide(call(), 'state', new Map([['q', 'question']])),
+      adapter.choose(call(), 'state', 'pick one', new Map([['a', 'option A']])),
+      adapter.submitBatch(call(), [], null),
+      adapter.batchStatus('vck-synthetic', 'batch-1', 5),
+      adapter.batchResults('vck-synthetic', 'batch-1', null, 5, { cursor: null, limit: 10 }),
+      adapter.cancelBatch('vck-synthetic', 'batch-1', 5),
+      adapter.deleteBatch('vck-synthetic', 'batch-1', 5),
+    ];
+    for (const promise of pending) {
+      await expect(promise).rejects.toMatchObject({ code: ErrorCode.INVALID_REQUEST });
+    }
+    expect(() => adapter.validateBatchPrivacy('standard')).toThrow(CamlockError);
   });
 });

@@ -4,7 +4,10 @@ import { isBlank } from './internal/text.js';
 
 export const REJECTS_DUPLICATE_JSON_KEYS = true as const;
 
-export const Provider = /* @__PURE__ */ Object.freeze({ OPENROUTER: 'openrouter' } as const);
+export const Provider = /* @__PURE__ */ Object.freeze({
+  OPENROUTER: 'openrouter',
+  VERCEL: 'vercel',
+} as const);
 export type Provider = (typeof Provider)[keyof typeof Provider];
 
 export const CredentialSource = /* @__PURE__ */ Object.freeze({
@@ -136,18 +139,28 @@ const PROVIDERS: readonly ProviderInfo[] = Object.freeze([
     envVar: 'OPENROUTER_API_KEY',
     instructions: 'Create a regular API key on your OpenRouter API Keys page.',
   }),
+  Object.freeze({
+    provider: Provider.VERCEL,
+    label: 'Vercel AI Gateway',
+    apiKeyUrl: 'https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai%2Fapi-keys',
+    envVar: 'AI_GATEWAY_API_KEY',
+    instructions: 'Create an API key on your Vercel AI Gateway API Keys page.',
+  }),
 ]);
 
 export function providers(): readonly ProviderInfo[] {
   return PROVIDERS;
 }
 
-export type ModelPolicy = ModelLevel | Readonly<Record<Provider, string>>;
+export type ModelPolicy = ModelLevel | Readonly<Partial<Record<Provider, string>>>;
 
 const DEFAULT_MODELS: ReadonlyMap<string, string> = new Map([
   [`${Provider.OPENROUTER}:${ModelLevel.SMALL}`, 'openai/gpt-5.6-luna'],
   [`${Provider.OPENROUTER}:${ModelLevel.STANDARD}`, 'openai/gpt-5.6-terra'],
   [`${Provider.OPENROUTER}:${ModelLevel.LARGE}`, 'openai/gpt-5.6-sol'],
+  [`${Provider.VERCEL}:${ModelLevel.SMALL}`, 'openai/gpt-5.6-luna'],
+  [`${Provider.VERCEL}:${ModelLevel.STANDARD}`, 'openai/gpt-5.6-terra'],
+  [`${Provider.VERCEL}:${ModelLevel.LARGE}`, 'openai/gpt-5.6-sol'],
 ]);
 
 function validateModelPolicy(model: unknown): ModelPolicy {
@@ -169,7 +182,7 @@ function validateModelPolicy(model: unknown): ModelPolicy {
     entries.push([provider, id]);
   }
   if (entries.length === 0) throw new CamlockError(ErrorCode.INVALID_TASK);
-  return Object.freeze(Object.fromEntries(entries) as Record<Provider, string>);
+  return Object.freeze(Object.fromEntries(entries) as Partial<Record<Provider, string>>);
 }
 
 export class Task {
@@ -290,7 +303,8 @@ export interface ConnectionStatus {
   readonly settings: Settings | null;
   readonly keyAvailable: boolean;
 }
-export interface KeyStatus {
+export interface KeyLimitStatus {
+  readonly kind: 'key_limit';
   readonly provider: Provider;
   readonly limit: number | null;
   readonly remaining: number | null;
@@ -298,6 +312,13 @@ export interface KeyStatus {
   readonly usage: number | null;
   readonly expiresAt: string | null;
 }
+export interface AccountCreditsStatus {
+  readonly kind: 'account_credits';
+  readonly provider: Provider;
+  readonly balance: number | null;
+  readonly totalUsed: number | null;
+}
+export type KeyStatus = KeyLimitStatus | AccountCreditsStatus;
 export interface ModelPricing {
   readonly prompt: string | null;
   readonly completion: string | null;

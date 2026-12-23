@@ -51,26 +51,23 @@ const EXPECTED_MESSAGES: readonly (readonly [string, string])[] = [
   ['invalid_request', 'Camlock received an invalid request.'],
   ['invalid_schema', 'Supply a valid object JSON Schema.'],
   ['validation_unavailable', 'Camlock could not run structured output validation.'],
-  ['missing_key', 'Set OPENROUTER_API_KEY or configure a dedicated app key.'],
-  [
-    'malformed_key',
-    'Replace the selected key with a regular OpenRouter API key without whitespace.',
-  ],
-  ['key_rejected', 'OpenRouter rejected the selected API key.'],
+  ['missing_key', "Set the selected provider's API key variable or configure a dedicated app key."],
+  ['malformed_key', 'Replace the selected key with a regular provider API key without whitespace.'],
+  ['key_rejected', 'The provider rejected the selected API key.'],
   ['management_key', 'Use a regular OpenRouter API key for this operation.'],
   ['store_unavailable', 'Camlock could not access the app credential store.'],
-  ['credits_required', 'OpenRouter requires available credits for this request.'],
-  ['rate_limited', 'OpenRouter rate limited the request.'],
-  ['forbidden', 'OpenRouter denied permission for this request.'],
-  ['network_error', 'Camlock could not reach OpenRouter.'],
-  ['timeout', 'The OpenRouter request or structured output validation timed out.'],
-  ['provider_error', 'OpenRouter could not complete the request.'],
+  ['credits_required', 'The provider requires available credits for this request.'],
+  ['rate_limited', 'The provider rate limited the request.'],
+  ['forbidden', 'The provider denied permission for this request.'],
+  ['network_error', 'Camlock could not reach the provider.'],
+  ['timeout', 'The provider request or structured output validation timed out.'],
+  ['provider_error', 'The provider could not complete the request.'],
   [
     'privacy_unavailable',
     'No provider endpoint for this model meets the required privacy settings.',
   ],
-  ['invalid_response', 'OpenRouter returned an invalid response.'],
-  ['incomplete_response', 'OpenRouter returned an incomplete completion.'],
+  ['invalid_response', 'The provider returned an invalid response.'],
+  ['incomplete_response', 'The provider returned an incomplete completion.'],
   ['content_filtered', 'The provider filtered the response.'],
   ['invalid_structured_output', 'The completion did not match the JSON Schema.'],
   ['batch_not_found', 'The batch job was not found.'],
@@ -255,6 +252,8 @@ describe('Task', () => {
     expect(codeOf(() => new Task('t', {} as never))).toBe('invalid_task');
     expect(codeOf(() => new Task('t', { openrouter: 'small' }))).toBe('invalid_task');
     expect(codeOf(() => new Task('t', { openrouter: ' ' }))).toBe('invalid_task');
+    expect(codeOf(() => new Task('t', { openrouter: undefined } as never))).toBe('invalid_task');
+    expect(codeOf(() => new Task('t', { vercel: undefined } as never))).toBe('invalid_task');
     expect(codeOf(() => new Task('t', { other: 'x/y' } as never))).toBe('invalid_task');
     expect(codeOf(() => new Task('t', 'huge' as never))).toBe('invalid_task');
     expect(codeOf(() => new Task('t', [] as never))).toBe('invalid_task');
@@ -265,8 +264,15 @@ describe('Task', () => {
     const task = new Task('t', source);
     source.openrouter = 'c/d';
     expect(task.resolveModel(Provider.OPENROUTER)).toBe('a/b');
+    expect(codeOf(() => task.resolveModel(Provider.VERCEL))).toBe('invalid_task');
     expect(Object.isFrozen(task.model)).toBe(true);
     expect(task.privacy).toBe(Privacy.STANDARD);
+  });
+
+  it('accepts a single-provider vercel pinned map', () => {
+    const task = new Task('t', { vercel: 'example/vercel-model' });
+    expect(task.resolveModel(Provider.VERCEL)).toBe('example/vercel-model');
+    expect(codeOf(() => task.resolveModel(Provider.OPENROUTER))).toBe('invalid_task');
   });
 
   it('rejects unknown providers on resolve', () => {
@@ -289,7 +295,7 @@ describe('client task registry', () => {
 });
 
 describe('providers', () => {
-  it('lists OpenRouter', () => {
+  it('lists OpenRouter and Vercel AI Gateway', () => {
     expect(providers()).toEqual([
       {
         provider: 'openrouter',
@@ -297,6 +303,13 @@ describe('providers', () => {
         apiKeyUrl: 'https://openrouter.ai/settings/keys',
         envVar: 'OPENROUTER_API_KEY',
         instructions: 'Create a regular API key on your OpenRouter API Keys page.',
+      },
+      {
+        provider: 'vercel',
+        label: 'Vercel AI Gateway',
+        apiKeyUrl: 'https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai%2Fapi-keys',
+        envVar: 'AI_GATEWAY_API_KEY',
+        instructions: 'Create an API key on your Vercel AI Gateway API Keys page.',
       },
     ]);
   });

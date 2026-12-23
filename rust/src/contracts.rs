@@ -15,18 +15,22 @@ use crate::internal::json::{FloatMode, StrictJsonValue, parse_json_object_str};
 pub enum Provider {
     #[serde(rename = "openrouter")]
     OpenRouter,
+    #[serde(rename = "vercel")]
+    Vercel,
 }
 
 impl Provider {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::OpenRouter => "openrouter",
+            Self::Vercel => "vercel",
         }
     }
 
     fn parse_exact(value: &str) -> Option<Self> {
         match value {
             "openrouter" => Some(Self::OpenRouter),
+            "vercel" => Some(Self::Vercel),
             _ => None,
         }
     }
@@ -47,13 +51,22 @@ pub struct ProviderInfo {
     pub instructions: &'static str,
 }
 
-const PROVIDERS: [ProviderInfo; 1] = [ProviderInfo {
-    provider: Provider::OpenRouter,
-    label: "OpenRouter",
-    api_key_url: "https://openrouter.ai/settings/keys",
-    env_var: "OPENROUTER_API_KEY",
-    instructions: "Create a regular API key on your OpenRouter API Keys page.",
-}];
+const PROVIDERS: [ProviderInfo; 2] = [
+    ProviderInfo {
+        provider: Provider::OpenRouter,
+        label: "OpenRouter",
+        api_key_url: "https://openrouter.ai/settings/keys",
+        env_var: "OPENROUTER_API_KEY",
+        instructions: "Create a regular API key on your OpenRouter API Keys page.",
+    },
+    ProviderInfo {
+        provider: Provider::Vercel,
+        label: "Vercel AI Gateway",
+        api_key_url: "https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai%2Fapi-keys",
+        env_var: "AI_GATEWAY_API_KEY",
+        instructions: "Create an API key on your Vercel AI Gateway API Keys page.",
+    },
+];
 
 pub const fn providers() -> &'static [ProviderInfo] {
     &PROVIDERS
@@ -291,9 +304,9 @@ impl fmt::Display for ModelLevel {
 
 const fn default_model(provider: Provider, level: ModelLevel) -> &'static str {
     match (provider, level) {
-        (Provider::OpenRouter, ModelLevel::Small) => "openai/gpt-5.6-luna",
-        (Provider::OpenRouter, ModelLevel::Standard) => "openai/gpt-5.6-terra",
-        (Provider::OpenRouter, ModelLevel::Large) => "openai/gpt-5.6-sol",
+        (Provider::OpenRouter | Provider::Vercel, ModelLevel::Small) => "openai/gpt-5.6-luna",
+        (Provider::OpenRouter | Provider::Vercel, ModelLevel::Standard) => "openai/gpt-5.6-terra",
+        (Provider::OpenRouter | Provider::Vercel, ModelLevel::Large) => "openai/gpt-5.6-sol",
     }
 }
 
@@ -723,13 +736,36 @@ pub struct ConnectionStatus {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct KeyStatus {
+pub struct KeyLimitStatus {
     pub provider: Provider,
     pub limit: Option<f64>,
     pub remaining: Option<f64>,
     pub limit_reset: Option<String>,
     pub usage: Option<f64>,
     pub expires_at: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AccountCreditsStatus {
+    pub provider: Provider,
+    pub balance: Option<f64>,
+    pub total_used: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum KeyStatus {
+    KeyLimit(KeyLimitStatus),
+    AccountCredits(AccountCreditsStatus),
+}
+
+impl KeyStatus {
+    pub const fn provider(&self) -> Provider {
+        match self {
+            Self::KeyLimit(status) => status.provider,
+            Self::AccountCredits(status) => status.provider,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -925,6 +961,15 @@ mod tests {
             large.resolve_model(Provider::OpenRouter)?,
             "openai/gpt-5.6-sol"
         );
+        assert_eq!(
+            small.resolve_model(Provider::Vercel)?,
+            "openai/gpt-5.6-luna"
+        );
+        assert_eq!(
+            standard.resolve_model(Provider::Vercel)?,
+            "openai/gpt-5.6-terra"
+        );
+        assert_eq!(large.resolve_model(Provider::Vercel)?, "openai/gpt-5.6-sol");
         assert_eq!(small.privacy(), Privacy::Standard);
 
         let pinned = Task::with_privacy(
@@ -1013,7 +1058,13 @@ mod tests {
 
     #[test]
     fn enum_strings_and_serde_round_trip() -> Result<()> {
-        assert_enum_cases(&[(Provider::OpenRouter, "openrouter")], Provider::as_str)?;
+        assert_enum_cases(
+            &[
+                (Provider::OpenRouter, "openrouter"),
+                (Provider::Vercel, "vercel"),
+            ],
+            Provider::as_str,
+        )?;
         assert_enum_cases(
             &[
                 (CredentialSource::AppKey, "app_key"),
@@ -1084,10 +1135,9 @@ mod tests {
     #[test]
     fn provider_metadata_and_enum_helpers() {
         let catalog = providers();
-        assert_eq!(catalog.len(), 1);
-        let first = catalog.first();
+        assert_eq!(catalog.len(), 2);
         assert_eq!(
-            first,
+            catalog.first(),
             Some(&ProviderInfo {
                 provider: Provider::OpenRouter,
                 label: "OpenRouter",
@@ -1095,6 +1145,37 @@ mod tests {
                 env_var: "OPENROUTER_API_KEY",
                 instructions: "Create a regular API key on your OpenRouter API Keys page.",
             })
+        );
+        assert_eq!(
+            catalog.get(1),
+            Some(&ProviderInfo {
+                provider: Provider::Vercel,
+                label: "Vercel AI Gateway",
+                api_key_url: "https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai%2Fapi-keys",
+                env_var: "AI_GATEWAY_API_KEY",
+                instructions: "Create an API key on your Vercel AI Gateway API Keys page.",
+            })
+        );
+        assert_eq!(
+            KeyStatus::KeyLimit(KeyLimitStatus {
+                provider: Provider::OpenRouter,
+                limit: None,
+                remaining: None,
+                limit_reset: None,
+                usage: None,
+                expires_at: None,
+            })
+            .provider(),
+            Provider::OpenRouter
+        );
+        assert_eq!(
+            KeyStatus::AccountCredits(AccountCreditsStatus {
+                provider: Provider::Vercel,
+                balance: Some(1.0),
+                total_used: None,
+            })
+            .provider(),
+            Provider::Vercel
         );
         assert!(BatchStatus::Completed.is_terminal());
         assert!(BatchStatus::Failed.is_terminal());

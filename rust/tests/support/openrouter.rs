@@ -5,9 +5,9 @@ use std::time::Duration;
 use camlock::{
     BatchCounts, BatchJob, BatchRequest, BatchResultsOptions, BatchResultsPage, BatchStatus,
     Choice, ChoiceOption, ChooseOptions, Client, ClientOptions, CompleteOptions, DecideOptions,
-    EmbedOptions, ErrorCode, HttpMethod, HttpRequest, ListModelsOptions, Message, ModelInfo,
-    ModelLevel, ModelPolicy, ModelPricing, Privacy, Provider, ReasoningEffort, RequestKind,
-    RerankOptions, Schema, Task,
+    EmbedOptions, ErrorCode, HttpMethod, HttpRequest, KeyLimitStatus, KeyStatus, ListModelsOptions,
+    Message, ModelInfo, ModelLevel, ModelPolicy, ModelPricing, Privacy, Provider, ReasoningEffort,
+    RequestKind, RerankOptions, Schema, Task,
 };
 use serde_json::{Map, Value, json};
 
@@ -299,7 +299,11 @@ fn check_catalog_requests(
     assert_eq_set(actual_routes, expected_routes, label)
 }
 
-fn expected_model_info(value: &FixtureJson, label: &str) -> Result<ModelInfo, String> {
+pub fn expected_model_info(
+    value: &FixtureJson,
+    provider: Provider,
+    label: &str,
+) -> Result<ModelInfo, String> {
     let pricing = value
         .get("pricing")
         .ok_or_else(|| format!("{label}: missing pricing"))?;
@@ -318,7 +322,7 @@ fn expected_model_info(value: &FixtureJson, label: &str) -> Result<ModelInfo, St
         request_kinds.insert(kind);
     }
     Ok(ModelInfo {
-        provider: Provider::OpenRouter,
+        provider,
         model: req_str(value, "model", label)?.to_owned(),
         name: opt_str(value, "name").map(str::to_owned),
         context_length: opt_u64(value, "context_length")?,
@@ -399,15 +403,18 @@ fn key_status_responses(item: &FixtureJson) -> Result<(), String> {
         let expected = item
             .get("expected")
             .ok_or_else(|| format!("{label}: missing expected"))?;
-        let expected_status = camlock::KeyStatus {
+        if req_str(expected, "kind", &label)? != "key_limit" {
+            return Err(format!("{label}: expected kind key_limit"));
+        }
+        let expected_status = KeyStatus::KeyLimit(KeyLimitStatus {
             provider: Provider::OpenRouter,
             limit: opt_f64(expected, "limit")?,
             remaining: opt_f64(expected, "remaining")?,
             limit_reset: opt_str(expected, "limit_reset").map(str::to_owned),
             usage: opt_f64(expected, "usage")?,
             expires_at: opt_str(expected, "expires_at").map(str::to_owned),
-        };
-        if status != expected_status {
+        });
+        if status.provider() != Provider::OpenRouter || status != expected_status {
             return Err(format!(
                 "{label}: status mismatch: actual={status:?} expected={expected_status:?}"
             ));
@@ -457,6 +464,7 @@ fn model_info_responses(item: &FixtureJson) -> Result<(), String> {
         let expected = expected_model_info(
             item.get("expected")
                 .ok_or_else(|| format!("{label}: missing expected"))?,
+            Provider::OpenRouter,
             &label,
         )?;
         if info != expected {
@@ -514,7 +522,7 @@ fn model_list_responses(item: &FixtureJson) -> Result<(), String> {
         )?;
         let mut expected = Vec::with_capacity(expected_list.len());
         for entry in expected_list {
-            expected.push(expected_model_info(entry, &label)?);
+            expected.push(expected_model_info(entry, Provider::OpenRouter, &label)?);
         }
         if models != expected {
             return Err(format!(

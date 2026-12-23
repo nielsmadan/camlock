@@ -2,12 +2,13 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use camlock::{
-    BatchRequest, BatchResultsOptions, BatchStatus, CamlockError, ChoiceOption, ChooseOptions,
-    CompleteOptions, Completion, CredentialSource, DecideOptions, EmbedOptions, ErrorCode,
-    HttpBody, HttpMethod, HttpRequest, HttpResponse, HttpTransport, InMemoryKeyStore,
-    ListModelsOptions, Message, ModelLevel, ModelPolicy, Privacy, Provider, REJECTS_DUPLICATE_JSON_KEYS,
-    RequestKind, RerankOptions, Schema, Settings, SubmitBatchOptions, Task, TransportError,
-    Client, ClientOptions, configure_cli_with, providers,
+    AccountCreditsStatus, BatchRequest, BatchResultsOptions, BatchStatus, CamlockError,
+    ChoiceOption, ChooseOptions, Client, ClientOptions, CompleteOptions, Completion,
+    CredentialSource, DecideOptions, EmbedOptions, ErrorCode, HttpBody, HttpMethod, HttpRequest,
+    HttpResponse, HttpTransport, InMemoryKeyStore, KeyLimitStatus, KeyStatus, ListModelsOptions,
+    Message, ModelLevel, ModelPolicy, Privacy, Provider, REJECTS_DUPLICATE_JSON_KEYS, RequestKind,
+    RerankOptions, Schema, Settings, SubmitBatchOptions, Task, TransportError, configure_cli_with,
+    providers,
 };
 #[cfg(feature = "keyring")]
 use camlock::KeyringStore;
@@ -17,6 +18,8 @@ use serde_json::json;
 const ENV_KEY: &str = "sk-or-v1-synthetic-env-key";
 const APP_KEY: &str = "sk-or-v1-synthetic-app-key";
 const CLI_APP_KEY: &str = "sk-or-v1-synthetic-cli-key";
+const VERCEL_ENV_KEY: &str = "vck-synthetic-env-key";
+const VERCEL_APP_KEY: &str = "vck-synthetic-app-key";
 
 #[derive(Debug, PartialEq, Deserialize)]
 struct LabelOutput {
@@ -61,6 +64,102 @@ impl HttpTransport for ProbeTransport {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push((request.method, request.url.clone()));
+
+        if let Some(vercel_path) = request.url.strip_prefix("https://ai-gateway.vercel.sh/v1") {
+            let expected_env_auth = format!("Bearer {VERCEL_ENV_KEY}");
+            let expected_app_auth = format!("Bearer {VERCEL_APP_KEY}");
+            if (request.method, vercel_path) == (HttpMethod::Get, "/models") {
+                assert!(
+                    request
+                        .headers
+                        .iter()
+                        .all(|(name, _)| !name.eq_ignore_ascii_case("authorization"))
+                );
+            } else {
+                let auth_headers: Vec<&str> = request
+                    .headers
+                    .iter()
+                    .filter(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+                    .map(|(_, value)| value.as_str())
+                    .collect();
+                if (request.method, vercel_path) == (HttpMethod::Get, "/credits") {
+                    assert!(
+                        auth_headers == vec![expected_env_auth.as_str()]
+                            || auth_headers == vec![expected_app_auth.as_str()]
+                    );
+                } else {
+                    assert_eq!(auth_headers, vec![expected_env_auth.as_str()]);
+                }
+            }
+            if request.method == HttpMethod::Post {
+                let payload: serde_json::Value = request
+                    .body
+                    .as_deref()
+                    .and_then(|bytes| serde_json::from_slice(bytes).ok())
+                    .ok_or(TransportError::InvalidRequest)?;
+                let object = payload.as_object().ok_or(TransportError::InvalidRequest)?;
+                assert!(!object.contains_key("provider"));
+                if vercel_path == "/rerank" {
+                    assert_eq!(object.get("return_documents"), Some(&json!(false)));
+                }
+            }
+            return match (request.method, vercel_path) {
+                (HttpMethod::Get, "/credits") => Ok(json_response(
+                    200,
+                    &json!({"balance": "12.50", "total_used": "3.25"}),
+                )),
+                (HttpMethod::Get, "/models") => Ok(json_response(
+                    200,
+                    &json!({
+                        "data": [
+                            {
+                                "id": "example/embed-model",
+                                "name": "Example Embed",
+                                "type": "embedding",
+                                "context_window": 8192,
+                                "pricing": {"input": "0.00000002", "output": "0"}
+                            }
+                        ]
+                    }),
+                )),
+                (HttpMethod::Post, "/chat/completions") => Ok(json_response(
+                    200,
+                    &json!({
+                        "model": "openai/gpt-5.6-luna",
+                        "choices": [{
+                            "finish_reason": "stop",
+                            "message": {
+                                "role": "assistant",
+                                "content": "{\"category\":\"billing\",\"reason\":\"Duplicate charge\"}"
+                            }
+                        }],
+                        "usage": {"prompt_tokens": 5, "completion_tokens": 4, "cost": 0.0001}
+                    }),
+                )),
+                (HttpMethod::Post, "/embeddings") => Ok(json_response(
+                    200,
+                    &json!({
+                        "model": "example/embed-model",
+                        "data": [
+                            {"index": 0, "embedding": [0.5, -0.25]},
+                            {"index": 1, "embedding": [1.0, 2.0]}
+                        ],
+                        "usage": {"prompt_tokens": 4, "total_tokens": 4}
+                    }),
+                )),
+                (HttpMethod::Post, "/rerank") => Ok(json_response(
+                    200,
+                    &json!({
+                        "results": [
+                            {"index": 0, "relevance_score": 0.25},
+                            {"index": 1, "relevance_score": 0.75}
+                        ],
+                        "usage": {"total_tokens": 6}
+                    }),
+                )),
+                _ => Err(TransportError::InvalidRequest),
+            };
+        }
 
         let path = request
             .url
@@ -254,7 +353,7 @@ impl HttpTransport for ProbeTransport {
 
 fn check_basics() -> Result<(), Box<dyn std::error::Error>> {
     assert!(REJECTS_DUPLICATE_JSON_KEYS);
-    assert_eq!(providers().len(), 1);
+    assert_eq!(providers().len(), 2);
 
     let env_settings = Settings::new(Provider::OpenRouter, CredentialSource::Environment);
     let mapping = env_settings.to_mapping();
@@ -295,10 +394,16 @@ fn check_basics() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn build_tasks() -> Result<Vec<Task>, CamlockError> {
-    let embed_models = BTreeMap::from([(Provider::OpenRouter, "example/embed-model".to_owned())]);
+    let embed_models = BTreeMap::from([
+        (Provider::OpenRouter, "example/embed-model".to_owned()),
+        (Provider::Vercel, "example/embed-model".to_owned()),
+    ]);
     let decide_models =
         BTreeMap::from([(Provider::OpenRouter, "example/decision-model".to_owned())]);
-    let rerank_models = BTreeMap::from([(Provider::OpenRouter, "example/rerank-model".to_owned())]);
+    let rerank_models = BTreeMap::from([
+        (Provider::OpenRouter, "example/rerank-model".to_owned()),
+        (Provider::Vercel, "example/rerank-model".to_owned()),
+    ]);
     let batch_models = BTreeMap::from([(Provider::OpenRouter, "example/batch-model".to_owned())]);
 
     Ok(vec![
@@ -317,12 +422,10 @@ fn check_client_operations() -> Result<(), Box<dyn std::error::Error>> {
         build_tasks()?,
         ClientOptions {
             key_store: Some(key_store),
-            environment: Some(std::sync::Arc::new(|name| {
-                if name == "OPENROUTER_API_KEY" {
-                    Some(ENV_KEY.to_owned())
-                } else {
-                    None
-                }
+            environment: Some(std::sync::Arc::new(|name| match name {
+                "OPENROUTER_API_KEY" => Some(ENV_KEY.to_owned()),
+                "AI_GATEWAY_API_KEY" => Some(VERCEL_ENV_KEY.to_owned()),
+                _ => None,
             })),
             transport: Some(transport.clone()),
         },
@@ -341,10 +444,18 @@ fn check_client_operations() -> Result<(), Box<dyn std::error::Error>> {
 
     client.test_connection(&env_settings, None)?;
     let key_status = client.key_status(&env_settings)?;
-    assert_eq!(key_status.limit, Some(10.0));
-    assert_eq!(key_status.remaining, Some(7.5));
-    assert_eq!(key_status.limit_reset.as_deref(), Some("daily"));
-    assert_eq!(key_status.usage, Some(2.5));
+    assert_eq!(key_status.provider(), Provider::OpenRouter);
+    assert_eq!(
+        key_status,
+        KeyStatus::KeyLimit(KeyLimitStatus {
+            provider: Provider::OpenRouter,
+            limit: Some(10.0),
+            remaining: Some(7.5),
+            limit_reset: Some("daily".to_owned()),
+            usage: Some(2.5),
+            expires_at: None,
+        })
+    );
 
     let info = client.model_info(Provider::OpenRouter, "embed", None)?;
     assert!(info.zdr_available);
@@ -527,8 +638,93 @@ fn check_client_operations() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     assert_eq!(cli_app, Some(app_settings));
 
+    let vercel_env = Settings::new(Provider::Vercel, CredentialSource::Environment);
+    let vercel_app = Settings::new(Provider::Vercel, CredentialSource::AppKey);
+    assert_eq!(client.configure(&vercel_app, Some(VERCEL_APP_KEY))?, vercel_app);
+    client.test_connection(&vercel_env, None)?;
+    let vercel_status = client.key_status(&vercel_env)?;
+    assert_eq!(vercel_status.provider(), Provider::Vercel);
+    assert_eq!(
+        vercel_status,
+        KeyStatus::AccountCredits(AccountCreditsStatus {
+            provider: Provider::Vercel,
+            balance: Some(12.5),
+            total_used: Some(3.25),
+        })
+    );
+    let vercel_info = client.model_info(Provider::Vercel, "embed", None)?;
+    assert!(!vercel_info.zdr_available);
+    let vercel_models = client.list_models(
+        Provider::Vercel,
+        RequestKind::Embedding,
+        ListModelsOptions::default(),
+    )?;
+    assert_eq!(vercel_models, vec![vercel_info]);
+    let vercel_zdr_models = client.list_models(
+        Provider::Vercel,
+        RequestKind::Embedding,
+        ListModelsOptions {
+            privacy: Privacy::Zdr,
+            ..ListModelsOptions::default()
+        },
+    )?;
+    assert!(vercel_zdr_models.is_empty());
+    let vercel_completion = client.complete(
+        &vercel_env,
+        "summary",
+        &[Message::user("Classify")],
+        CompleteOptions {
+            schema: Some(Schema::from_json_str(schema_str)),
+            ..CompleteOptions::default()
+        },
+    )?;
+    assert_eq!(vercel_completion.provider, Provider::Vercel);
+    assert_eq!(
+        vercel_completion.deserialize::<LabelOutput>()?,
+        LabelOutput {
+            category: "billing".to_owned(),
+            reason: "Duplicate charge".to_owned(),
+        }
+    );
+    let vercel_embeddings = client.embed(
+        &vercel_env,
+        "embed",
+        &["first".to_owned(), "second".to_owned()],
+        EmbedOptions {
+            dimensions: Some(2),
+            ..EmbedOptions::default()
+        },
+    )?;
+    assert_eq!(vercel_embeddings.provider, Provider::Vercel);
+    assert_eq!(vercel_embeddings.dimensions, 2);
+    let vercel_ranking = client.rerank(
+        &vercel_env,
+        "rerank",
+        "query",
+        &["first".to_owned(), "second".to_owned()],
+        RerankOptions {
+            top_n: Some(2),
+            ..RerankOptions::default()
+        },
+    )?;
+    assert_eq!(vercel_ranking.provider, Provider::Vercel);
+    assert_eq!(vercel_ranking.model, "example/rerank-model");
+    assert_eq!(
+        client
+            .decide(
+                &vercel_env,
+                "decide",
+                "state",
+                &questions,
+                DecideOptions::default(),
+            )
+            .err()
+            .map(|e| e.code()),
+        Some(ErrorCode::InvalidRequest)
+    );
+
     let recorded = transport.take_requests();
-    assert!(recorded.len() >= 16);
+    assert_eq!(recorded.len(), 27);
     Ok(())
 }
 

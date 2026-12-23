@@ -6,17 +6,18 @@ use crate::contracts::{
     Privacy, Provider, ReasoningEffort,
 };
 use crate::error::{CamlockError, ErrorCode, Result};
+use crate::internal::http::{
+    ProviderCall, ProviderResult, RequestSpec, integer_i64, non_null, nonblank_str,
+    nonnegative_u64, status_error, write_json_field, write_json_key,
+};
 use crate::internal::is_blank;
 use crate::internal::json::{StrictJsonObject, StrictJsonValue};
+use crate::internal::openai_compat::{completion_fields, completion_usage, strict_object_to_map};
 use crate::internal::schema::{BatchSchemaValidator, PreparedSchema};
 use crate::transport::{HttpMethod, HttpTransport};
 
-use super::operations::{completion_fields, strict_object_to_map, write_completion_body};
-use super::{
-    OpenRouterCall, OpenRouterResult, RequestSpec, completion_usage, integer_i64, non_null,
-    nonblank_str, nonnegative_u64, provider_error, provider_error_type, send_request, status_error,
-    write_json_field, write_json_key,
-};
+use super::operations::write_completion_body;
+use super::{provider_error, provider_error_type, send_request};
 
 pub(crate) struct BatchItem<'a> {
     pub(crate) id: &'a str,
@@ -167,7 +168,7 @@ fn batch_request(
     api_key: &str,
     spec: RequestSpec<'_>,
     remap: fn(u16) -> Option<ErrorCode>,
-) -> Result<OpenRouterResult> {
+) -> Result<ProviderResult> {
     match send_request(transport, Some(api_key), spec) {
         Ok(ok) => Ok(ok),
         Err(err) => {
@@ -185,7 +186,7 @@ fn batch_request(
 
 pub(crate) fn submit_batch(
     transport: &dyn HttpTransport,
-    call: &OpenRouterCall<'_>,
+    call: &ProviderCall<'_>,
     items: &[BatchItem<'_>],
     schema: Option<&PreparedSchema>,
 ) -> Result<BatchJob> {
@@ -424,7 +425,7 @@ fn parse_batch_item_completion(
     mut validator: Option<&mut BatchSchemaValidator>,
 ) -> Result<BatchResult> {
     let outcome = (|| -> Result<Completion> {
-        let (model, text) = completion_fields(body_obj, status)?;
+        let (model, text) = completion_fields(body_obj, status, provider_error)?;
         let parsed = match validator.as_deref_mut() {
             Some(batch_validator) => {
                 let object = batch_validator.validate(&text, Some(status))?;

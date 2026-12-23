@@ -36,6 +36,7 @@ from .contracts import (
     Completion,
     Decision,
     Embeddings,
+    KeyLimitStatus,
     KeyStatus,
     ModelInfo,
     ModelPricing,
@@ -51,6 +52,24 @@ if TYPE_CHECKING:
     from ._schema import BatchSchemaValidator, PreparedSchema
 
 _API_URL = "https://openrouter.ai/api"
+SUPPORTED_OPERATIONS: frozenset[str] = frozenset(
+    {
+        "verify_key",
+        "key_status",
+        "model_info",
+        "list_models",
+        "complete",
+        "embed",
+        "rerank",
+        "decide",
+        "choose",
+        "submit_batch",
+        "batch_status",
+        "batch_results",
+        "cancel_batch",
+        "delete_batch",
+    }
+)
 _KIND_ROUTES = MappingProxyType(
     {
         RequestKind.COMPLETION: ("/api/v1/chat/completions", "text"),
@@ -189,7 +208,7 @@ def verify_key(http_client: httpx.Client | None, api_key: str) -> None:
 def key_status(http_client: httpx.Client | None, api_key: str) -> KeyStatus:
     data = _regular_key_data(http_client, api_key, parse_float=float)
     unlimited = "limit" in data and data["limit"] is None
-    return KeyStatus(
+    return KeyLimitStatus(
         provider=Provider.OPENROUTER,
         limit=_nonnegative_float(data.get("limit")),
         remaining=None if unlimited else _remaining(data.get("limit_remaining")),

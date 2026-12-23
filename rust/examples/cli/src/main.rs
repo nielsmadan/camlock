@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use camlock::{
     CamlockError, Client, ClientOptions, CompleteOptions, CredentialSource, ErrorCode,
-    KeyringStore, Message, ModelLevel, ModelPolicy, Provider, Schema, Settings, Task,
-    configure_cli,
+    KeyringStore, Message, ModelLevel, ModelPolicy, Provider, ProviderInfo, Schema, Settings, Task,
+    configure_cli, providers,
 };
 #[cfg(test)]
 use camlock::{CliPromptError, configure_cli_with};
@@ -40,7 +40,7 @@ enum Command {
     Configure,
     #[command(about = "Show local connection status")]
     Status,
-    #[command(about = "Verify the selected API key with OpenRouter")]
+    #[command(about = "Verify the selected API key with the provider")]
     Test,
     #[command(about = "Run a synthetic task")]
     Complete {
@@ -764,13 +764,19 @@ where
     Ok(())
 }
 
-const fn missing_key_message(settings: Settings) -> &'static str {
+fn provider_info(provider: Provider) -> Option<&'static ProviderInfo> {
+    providers().iter().find(|info| info.provider == provider)
+}
+
+fn missing_key_message(settings: Settings) -> String {
+    let env_var = provider_info(settings.provider)
+        .map_or("the provider's API key variable", |info| info.env_var);
     match settings.credential_source {
         CredentialSource::Environment => {
-            "Set OPENROUTER_API_KEY for the selected environment source."
+            format!("Set {env_var} for the selected environment source.")
         }
-        CredentialSource::AppKey => "Run configure to save a dedicated app key.",
-        _ => "Set OPENROUTER_API_KEY or configure a dedicated app key.",
+        CredentialSource::AppKey => "Run configure to save a dedicated app key.".to_owned(),
+        _ => format!("Set {env_var} or configure a dedicated app key."),
     }
 }
 
@@ -807,6 +813,7 @@ fn format_json_terminal_safe<T: serde::Serialize + ?Sized>(
 fn example_tasks() -> Result<Vec<Task>, CamlockError> {
     let mut label_models = BTreeMap::new();
     label_models.insert(Provider::OpenRouter, "openai/gpt-5.6-terra".to_owned());
+    label_models.insert(Provider::Vercel, "openai/gpt-5.6-terra".to_owned());
     Ok(vec![
         Task::new("summary", ModelPolicy::Level(ModelLevel::Small))?,
         Task::new("label", ModelPolicy::Models(label_models))?,
@@ -857,10 +864,8 @@ where
             let updated = config_with_connection(&loaded, selected);
             save_fn(config_path, &updated, loaded.previous.as_ref())?;
         }
-        let _ = writeln!(
-            out,
-            "OpenRouter accepted the API key. Connection configured."
-        );
+        let label = provider_info(selected.provider).map_or("The provider", |info| info.label);
+        let _ = writeln!(out, "{label} accepted the API key. Connection configured.");
         return Ok(0);
     }
 
@@ -887,7 +892,8 @@ where
         }
         Command::Test => {
             client.test_connection(&settings, None)?;
-            let _ = writeln!(out, "OpenRouter accepted the API key.");
+            let label = provider_info(settings.provider).map_or("The provider", |info| info.label);
+            let _ = writeln!(out, "{label} accepted the API key.");
             Ok(0)
         }
         Command::Complete {
@@ -931,10 +937,10 @@ fn format_camlock_error(
         && let Some(selected) = settings
     {
         if error.code() == ErrorCode::MissingKey {
-            missing_key_message(selected).clone_into(&mut message);
+            message = missing_key_message(selected);
         } else if error.code() == ErrorCode::MalformedKey {
             message.push(' ');
-            message.push_str(missing_key_message(selected));
+            message.push_str(&missing_key_message(selected));
         }
     }
     message
@@ -1131,7 +1137,8 @@ mod tests {
         }
     }
 
-    fn make_client(
+    fn make_client_for_env(
+        env_name: &'static str,
         env_key: Arc<Mutex<Option<String>>>,
         store: Option<Arc<dyn camlock::KeyStore>>,
         handler: impl Fn(&HttpRequest) -> HttpResponse + Send + Sync + 'static,
@@ -1141,7 +1148,7 @@ mod tests {
             ClientOptions {
                 key_store: store,
                 environment: Some(Arc::new(move |name| {
-                    if name == ENV_NAME {
+                    if name == env_name {
                         env_key.lock().unwrap().clone()
                     } else {
                         None
@@ -1153,6 +1160,14 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    fn make_client(
+        env_key: Arc<Mutex<Option<String>>>,
+        store: Option<Arc<dyn camlock::KeyStore>>,
+        handler: impl Fn(&HttpRequest) -> HttpResponse + Send + Sync + 'static,
+    ) -> Client {
+        make_client_for_env(ENV_NAME, env_key, store, handler)
     }
 
     fn parse_cli(config: &Path, args: &[&str]) -> Cli {
@@ -1312,26 +1327,104 @@ mod tests {
 
     #[test]
     fn missing_and_malformed_env_key_errors_include_guidance() {
+        for (provider, env_name) in [
+            ("openrouter", "OPENROUTER_API_KEY"),
+            ("vercel", "AI_GATEWAY_API_KEY"),
+        ] {
+            let dir = TempDir::new().unwrap();
+            let config = dir.path().join("example.json");
+            fs::write(
+                &config,
+                format!(
+                    r#"{{"ai_connection":{{"provider":"{provider}","credential_source":"environment"}}}}"#
+                ),
+            )
+            .unwrap();
+
+            let env_key = Arc::new(Mutex::new(None));
+            let client = make_client_for_env(env_name, Arc::clone(&env_key), None, no_requests);
+            let (code, _, err, _) = invoke(&config, &["test"], &client, [], []);
+            assert_eq!(code, 1);
+            assert!(err.contains(&format!("Set {env_name}")));
+
+            *env_key.lock().unwrap() = Some(format!("{ENV_KEY} has whitespace"));
+            let (code, _, err, _) = invoke(&config, &["test"], &client, [], []);
+            assert_eq!(code, 1);
+            assert!(err.contains("malformed_key"));
+            assert!(err.contains(&format!("Set {env_name}")));
+            assert!(!err.contains(ENV_KEY));
+        }
+    }
+
+    #[test]
+    fn vercel_configure_status_test_and_complete_use_provider_label_and_task_model() {
         let dir = TempDir::new().unwrap();
         let config = dir.path().join("example.json");
-        fs::write(
+        let label_payload = json!({"label": {"category": "billing", "reason": "Two charges"}});
+        let label_json = serde_json::to_string(&label_payload).unwrap();
+        let requests = Arc::new(Mutex::new(Vec::<(HttpMethod, String)>::new()));
+        let req_log = Arc::clone(&requests);
+
+        let client = make_client_for_env(
+            "AI_GATEWAY_API_KEY",
+            Arc::new(Mutex::new(Some(ENV_KEY.to_owned()))),
+            None,
+            move |req| {
+                let path = req
+                    .url
+                    .strip_prefix("https://ai-gateway.vercel.sh")
+                    .unwrap_or(&req.url)
+                    .to_owned();
+                req_log.lock().unwrap().push((req.method, path));
+                if req.method == HttpMethod::Get {
+                    return HttpResponse {
+                        status_code: 200,
+                        headers: vec![("Content-Type".to_owned(), "application/json".to_owned())],
+                        body: HttpBody::Bytes(
+                            br#"{"balance":"12.50","total_used":"1.25"}"#.to_vec(),
+                        ),
+                    };
+                }
+                let payload: serde_json::Value =
+                    serde_json::from_slice(req.body.as_deref().unwrap()).unwrap();
+                assert_eq!(payload["model"], "openai/gpt-5.6-terra");
+                chat_response("openai/gpt-5.6-terra", &label_json)
+            },
+        );
+
+        let (code, out, err, _) = invoke(
             &config,
-            r#"{"ai_connection":{"provider":"openrouter","credential_source":"environment"}}"#,
-        )
-        .unwrap();
+            &["configure"],
+            &client,
+            [Ok("vercel"), Ok("yes")],
+            [],
+        );
+        assert_eq!(code, 0, "{err}");
+        assert!(out.contains("Vercel AI Gateway accepted the API key. Connection configured."));
 
-        let env_key = Arc::new(Mutex::new(None));
-        let client = make_client(Arc::clone(&env_key), None, no_requests);
-        let (code, _, err, _) = invoke(&config, &["test"], &client, [], []);
-        assert_eq!(code, 1);
-        assert!(err.contains("Set OPENROUTER_API_KEY"));
+        let (code, out, err, _) = invoke(&config, &["status"], &client, [], []);
+        assert_eq!(code, 0, "{err}");
+        assert!(out.contains("Provider vercel\n"));
+        assert!(out.contains("API key available."));
 
-        *env_key.lock().unwrap() = Some(format!("{ENV_KEY} has whitespace"));
-        let (code, _, err, _) = invoke(&config, &["test"], &client, [], []);
-        assert_eq!(code, 1);
-        assert!(err.contains("malformed_key"));
-        assert!(err.contains("Set OPENROUTER_API_KEY"));
-        assert!(!err.contains(ENV_KEY));
+        let (code, out, err, _) = invoke(&config, &["test"], &client, [], []);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(out, "Vercel AI Gateway accepted the API key.\n");
+
+        let (code, out, err, _) = invoke(&config, &["complete", "label"], &client, [], []);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&out).unwrap(),
+            label_payload
+        );
+        assert_eq!(
+            *requests.lock().unwrap(),
+            vec![
+                (HttpMethod::Get, "/v1/credits".to_owned()),
+                (HttpMethod::Get, "/v1/credits".to_owned()),
+                (HttpMethod::Post, "/v1/chat/completions".to_owned()),
+            ]
+        );
     }
 
     #[test]

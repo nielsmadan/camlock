@@ -137,7 +137,7 @@ export function structuredSchema(): JSONObject {
   return plain(member(structured, 'schema')) as JSONObject;
 }
 
-function caseName(item: StrictJsonObject): string {
+export function caseName(item: StrictJsonObject): string {
   return str(member(item, 'name')) ?? String(int(member(item, 'status')));
 }
 
@@ -156,11 +156,11 @@ export function expectSingleRequest(
   return request;
 }
 
-function merged(base: Record<string, unknown>, extra: unknown): Record<string, unknown> {
+export function merged(base: Record<string, unknown>, extra: unknown): Record<string, unknown> {
   return { ...base, ...(extra as Record<string, unknown>) };
 }
 
-async function run(
+export async function run(
   item: StrictJsonObject,
   call: () => Promise<unknown>,
   check: (result: unknown) => void,
@@ -208,14 +208,17 @@ function checkCatalogRequests(
   }
 }
 
-function catalogInfo(expected: StrictJsonObject): ModelInfo {
+function catalogInfo(
+  expected: StrictJsonObject,
+  provider: Provider = Provider.OPENROUTER,
+): ModelInfo {
   const pricing = required(obj(member(expected, 'pricing')), 'pricing');
   const price = (field: string): string | null => str(member(pricing, field));
   const kinds = required(arr(member(expected, 'request_kinds')), 'request_kinds').map(
     (kind) => required(str(kind), 'kind') as RequestKind,
   );
   return {
-    provider: Provider.OPENROUTER,
+    provider,
     model: required(str(member(expected, 'model')), 'model'),
     name: str(member(expected, 'name')),
     contextLength: int(member(expected, 'context_length')),
@@ -231,6 +234,8 @@ function catalogInfo(expected: StrictJsonObject): ModelInfo {
     zdrAvailable: member(expected, 'zdr_available') === true,
   };
 }
+
+export { catalogInfo };
 
 export function expectedJob(expected: StrictJsonObject): BatchJob {
   const counts = obj(member(expected, 'counts'));
@@ -304,6 +309,7 @@ export const openRouterDrivers: Readonly<Record<string, FixtureDriver>> = {
       (status) => {
         const expected = required(obj(member(item, 'expected')), 'expected');
         expect(status, caseName(item)).toEqual({
+          kind: 'key_limit',
           provider: Provider.OPENROUTER,
           limit: float(member(expected, 'limit')),
           remaining: float(member(expected, 'remaining')),

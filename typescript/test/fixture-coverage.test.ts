@@ -15,10 +15,12 @@ import {
   openRouterDrivers,
   UNREPRESENTABLE_FIXTURE_CASES,
 } from './helpers/openrouter-drivers.js';
+import { vercelDrivers, VERCEL_UNREPRESENTABLE_FIXTURE_CASES } from './helpers/vercel-drivers.js';
 
 const DRIVERS: Readonly<Record<FixtureName, Readonly<Record<string, FixtureDriver>>>> = {
   contracts: contractDrivers,
   openrouter: openRouterDrivers,
+  vercel: vercelDrivers,
 };
 
 const EXPECTED_GROUPS: Readonly<Record<FixtureName, readonly string[]>> = {
@@ -53,9 +55,32 @@ const EXPECTED_GROUPS: Readonly<Record<FixtureName, readonly string[]>> = {
     'batch_cancel_responses',
     'batch_delete_responses',
   ],
+  vercel: [
+    'key_checks',
+    'key_status_responses',
+    'model_info_responses',
+    'model_list_responses',
+    'http_errors',
+    'completion_choices',
+    'completion_responses',
+    'request_options',
+    'usage',
+    'structured',
+    'structured.invalid_text',
+    'embedding_responses',
+    'rerank_responses',
+    'unsupported_operations',
+  ],
 };
 
-const FILES: readonly FixtureName[] = ['contracts', 'openrouter'];
+const UNREPRESENTABLE: Readonly<Record<FixtureName, Readonly<Record<string, readonly string[]>>>> =
+  {
+    contracts: {},
+    openrouter: UNREPRESENTABLE_FIXTURE_CASES,
+    vercel: VERCEL_UNREPRESENTABLE_FIXTURE_CASES,
+  };
+
+const FILES: readonly FixtureName[] = ['contracts', 'openrouter', 'vercel'];
 
 describe.each(FILES)('%s fixtures', (file) => {
   it('every group has a driver and every driver a group', () => {
@@ -83,24 +108,25 @@ describe.each(FILES)('%s fixtures', (file) => {
   });
 });
 
-describe('unrepresentable allowlist', () => {
+describe.each(['openrouter', 'vercel'] as const)('%s unrepresentable allowlist', (file) => {
   it('is exact and current', () => {
-    expect(UNREPRESENTABLE_FIXTURE_CASES).toEqual({
+    const allowlist = UNREPRESENTABLE[file];
+    expect(allowlist).toEqual({
       request_options: ['integral_float_max_output_tokens'],
     });
-    const options = fixtureCases('openrouter').filter(({ group }) => group === 'request_options');
+    const options = fixtureCases(file).filter(({ group }) => group === 'request_options');
     const present = new Set(options.map(({ id }) => id));
-    for (const name of UNREPRESENTABLE_FIXTURE_CASES['request_options'] ?? []) {
-      expect(present.has(name), `stale allowlist entry ${name}`).toBe(true);
+    for (const name of allowlist['request_options'] ?? []) {
+      expect(present.has(name), `stale allowlist entry ${file}:${name}`).toBe(true);
     }
     for (const { id, item } of options) {
-      if (UNREPRESENTABLE_FIXTURE_CASES['request_options']?.includes(id)) {
-        expect(member(item, 'error'), id).toBe('invalid_request');
+      if (allowlist['request_options']?.includes(id)) {
+        expect(member(item, 'error'), `${file}:${id}`).toBe('invalid_request');
       }
     }
     const unrepresentable = options
       .filter(({ item }) => isUnrepresentableRequestOption(item))
       .map(({ id }) => id);
-    expect(unrepresentable).toEqual(UNREPRESENTABLE_FIXTURE_CASES['request_options']);
+    expect(unrepresentable).toEqual(allowlist['request_options']);
   });
 });

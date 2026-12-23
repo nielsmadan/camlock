@@ -41,46 +41,12 @@ private func expectSingleRequest(
     return request
 }
 
-private func expectPayload(
-    _ request: HTTPRequest, _ expected: JSONObject, label: String, sourceLocation: SourceLocation = #_sourceLocation,
-) throws {
-    let payload = try sentPayload(request)
-    #expect(jsonEquivalent(payload, .object(expected)), "\(label): \(payload)", sourceLocation: sourceLocation)
-}
-
-private func merged(_ base: JSONObject, _ extra: JSONObject) -> JSONObject {
-    extra.reduce(base) { replacing($0, $1.key, with: $1.value) }
-}
-
 private func catalogRoute(_ request: HTTPRequest) -> String {
     switch request.url.path {
     case "/api/v1/endpoints/zdr": "zdr"
     case "/api/v1/models": "list"
     default: "model"
     }
-}
-
-private func catalogInfo(_ expected: JSONObject) throws -> ModelInfo {
-    let pricing = try #require(expected["pricing"]?.objectValue)
-    func decimal(_ field: String) -> Decimal? {
-        pricing[field]?.stringValue.flatMap { Decimal(string: $0, locale: Locale(identifier: "en_US_POSIX")) }
-    }
-    let kinds = try #require(expected["request_kinds"]?.arrayValue).map {
-        try #require($0.stringValue.flatMap(RequestKind.init(rawValue:)))
-    }
-    return try ModelInfo(
-        provider: .openrouter,
-        model: #require(expected["model"]?.stringValue),
-        name: expected["name"]?.stringValue,
-        contextLength: integerValue(expected["context_length"]),
-        pricing: ModelPricing(
-            prompt: decimal("prompt"), completion: decimal("completion"), request: decimal("request"),
-            inputCacheRead: decimal("input_cache_read"), inputCacheWrite: decimal("input_cache_write"),
-        ),
-        requestKinds: Set(kinds),
-        structuredOutput: expected["structured_output"] == true,
-        zdrAvailable: expected["zdr_available"] == true,
-    )
 }
 
 private func catalogTransport(_ item: JSONObject) throws -> MockTransport {
@@ -137,17 +103,19 @@ struct OpenRouterCoreFixtureTests {
             } else {
                 let expected = try #require(item["expected"]?.objectValue)
                 let status = try await client.keyStatus(envSettings)
+                #expect(expected["kind"]?.stringValue == "key_limit", "\(caseName(item))")
                 #expect(
-                    status == KeyStatus(
+                    status == .keyLimit(KeyLimitStatus(
                         provider: .openrouter,
                         limit: finiteFloat(expected["limit"]),
                         remaining: finiteFloat(expected["remaining"]),
                         limitReset: expected["limit_reset"]?.stringValue,
                         usage: finiteFloat(expected["usage"]),
                         expiresAt: expected["expires_at"]?.stringValue,
-                    ),
+                    )),
                     "\(caseName(item))",
                 )
+                #expect(status.provider == .openrouter, "\(caseName(item))")
             }
             _ = try expectSingleRequest(transport, method: .get, path: "/v1/key", timeout: 10, label: caseName(item))
         }
@@ -170,7 +138,10 @@ struct OpenRouterCoreFixtureTests {
                 }
             } else {
                 let info = try await client.modelInfo(provider: .openrouter, task: "catalog")
-                #expect(try info == catalogInfo(#require(item["expected"]?.objectValue)), "\(caseName(item))")
+                #expect(
+                    try info == catalogInfo(#require(item["expected"]?.objectValue), provider: .openrouter),
+                    "\(caseName(item))",
+                )
             }
             try checkCatalogRequests(
                 transport, item,
@@ -195,7 +166,7 @@ struct OpenRouterCoreFixtureTests {
             } else {
                 let models = try await client.listModels(provider: .openrouter, kind: kind, privacy: privacy)
                 let expected = try #require(item["expected"]?.arrayValue).map {
-                    try catalogInfo(#require($0.objectValue))
+                    try catalogInfo(#require($0.objectValue), provider: .openrouter)
                 }
                 #expect(models == expected, "\(caseName(item))")
             }
@@ -282,11 +253,11 @@ struct OpenRouterCoreFixtureTests {
         for item in try openRouterCases("request_options") {
             let options = try #require(item["options"]?.objectValue)
             if unrepresentableFixtureCases["request_options", default: []].contains(caseName(item)) {
-                #expect(requestOptions(options) == nil, "\(caseName(item)) is representable")
+                #expect(parseRequestOptions(options) == nil, "\(caseName(item)) is representable")
                 #expect(item["error"]?.stringValue == "invalid_request", "\(caseName(item))")
                 continue
             }
-            let (effort, maxTokens) = try #require(requestOptions(options), "\(caseName(item))")
+            let (effort, maxTokens) = try #require(parseRequestOptions(options), "\(caseName(item))")
             let transport = try MockTransport(response: chatResponse())
             let store = RecordingStore(syntheticKey)
             let client = try Client(tasks: standardTasks(), keyStore: store, environment: [:], transport: transport)
@@ -312,23 +283,6 @@ struct OpenRouterCoreFixtureTests {
                 ],
             ]
             try expectPayload(request, merged(base, #require(item["payload"]?.objectValue)), label: caseName(item))
-        }
-    }
-
-    private func requestOptions(_ options: JSONObject) -> (ReasoningEffort?, Int?)? {
-        var effort: ReasoningEffort?
-        switch options["reasoning_effort"] {
-        case nil, .null?: effort = nil
-        case let .string(name)?:
-            guard let value = exactCase(name, of: ReasoningEffort.self) else { return nil }
-            effort = value
-        default: return nil
-        }
-        switch options["max_output_tokens"] {
-        case nil, .null?: return (effort, nil)
-        case let value?:
-            guard let tokens = integerValue(value) else { return nil }
-            return (effort, tokens)
         }
     }
 

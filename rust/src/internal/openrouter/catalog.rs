@@ -3,11 +3,12 @@ use std::time::Duration;
 
 use crate::contracts::{ModelInfo, ModelPricing, Privacy, Provider, RequestKind};
 use crate::error::{CamlockError, ErrorCode, Result};
-use crate::internal::decimal::validate_price_string;
+use crate::internal::http::{RequestSpec, data_list, nonblank_str, nonnegative_u64};
 use crate::internal::json::{StrictJsonObject, StrictJsonValue};
+use crate::internal::openai_compat::{parse_price, supports_structured_outputs_param};
 use crate::transport::{HttpMethod, HttpTransport};
 
-use super::{OpenRouterResult, RequestSpec, nonblank_str, nonnegative_u64, send_request};
+use super::send_request;
 
 const KIND_ROUTES: [(RequestKind, &str, &str); 4] = [
     (RequestKind::Completion, "/api/v1/chat/completions", "text"),
@@ -140,7 +141,7 @@ fn fetch_zdr_endpoints(
         let Some(model_id) = entry.get("model_id").and_then(StrictJsonValue::as_str) else {
             continue;
         };
-        let supports = supports_structured_output(entry);
+        let supports = supports_structured_outputs_param(entry);
         structured
             .entry(model_id.to_owned())
             .and_modify(|existing| *existing = *existing || supports)
@@ -149,34 +150,11 @@ fn fetch_zdr_endpoints(
     Ok(structured)
 }
 
-fn data_list(result: &OpenRouterResult) -> Result<&[StrictJsonValue]> {
-    result
-        .object
-        .get("data")
-        .and_then(StrictJsonValue::as_array)
-        .ok_or_else(|| CamlockError::with_status(ErrorCode::InvalidResponse, result.status))
-}
-
-fn supports_structured_output(entry: &StrictJsonObject) -> bool {
-    entry
-        .get("supported_parameters")
-        .and_then(StrictJsonValue::as_array)
-        .is_some_and(|params| {
-            params
-                .iter()
-                .any(|item| item.as_str() == Some("structured_outputs"))
-        })
-}
-
 fn endpoint_paths(entry: &StrictJsonObject) -> Option<Vec<&str>> {
     entry
         .get("endpoints")
         .and_then(StrictJsonValue::as_array)
         .map(|items| items.iter().filter_map(StrictJsonValue::as_str).collect())
-}
-
-fn parse_price(value: Option<&StrictJsonValue>) -> Option<String> {
-    validate_price_string(value?.as_str()?)
 }
 
 fn parse_pricing(value: Option<&StrictJsonValue>) -> ModelPricing {
@@ -202,7 +180,7 @@ fn catalog_entry(
 ) -> ModelInfo {
     let zdr_structured = zdr.get(requested).copied();
     let zdr_available = model_id == requested && zdr_structured.is_some();
-    let mut structured_output = supports_structured_output(entry);
+    let mut structured_output = supports_structured_outputs_param(entry);
     if privacy == Privacy::Zdr {
         structured_output = structured_output && zdr_available && zdr_structured == Some(true);
     }

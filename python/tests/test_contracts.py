@@ -7,6 +7,7 @@ from typing import Any, cast
 import pytest
 
 from camlock import (
+    AccountCreditsStatus,
     BatchCounts,
     BatchJob,
     BatchRequest,
@@ -17,6 +18,7 @@ from camlock import (
     Completion,
     CredentialSource,
     ErrorCode,
+    KeyLimitStatus,
     Message,
     ModelLevel,
     Privacy,
@@ -59,11 +61,19 @@ def test_error_reconstruction_preserves_code_status_and_message() -> None:
     assert str(restored) == str(error)
 
 
-@pytest.mark.parametrize("case", _VECTORS["level_models"], ids=lambda case: case["level"])
+@pytest.mark.parametrize("case", _VECTORS["level_models"], ids=lambda case: case["name"])
 def test_resolves_size_to_provider_default(case: Mapping[str, str]) -> None:
     task = Task("summary", ModelLevel(case["level"]))
 
     assert task.resolve_model(Provider(case["provider"])) == case["expected"]
+
+
+def test_key_status_variants_expose_discriminators() -> None:
+    limit = KeyLimitStatus(Provider.OPENROUTER, 5.0, 2.5, "daily", 2.5, None)
+    credits = AccountCreditsStatus(Provider.VERCEL, 10.0, 3.0)
+
+    assert limit.kind == "key_limit"
+    assert credits.kind == "account_credits"
 
 
 @pytest.mark.parametrize("case", _VECTORS["pinned_models"], ids=lambda case: case["name"])

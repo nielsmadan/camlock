@@ -6,7 +6,7 @@ JSON config file. The parent directory must exist. You can start with a writable
 JSON object with unique field names and other app settings, such as
 `{"theme": "dark"}`. A missing file starts empty. Setup adds or replaces the
 `ai_connection` value and preserves the other fields, even if the previous
-connection value was incomplete. The completion steps use OpenRouter credits.
+connection value was incomplete. The completion steps use credits on the selected provider.
 Run `timeout 300 just check-package` for the same flows with simulated HTTP
 and storage.
 
@@ -19,9 +19,11 @@ python python/examples/cli.py --config ./example-app.json complete summary
 python python/examples/cli.py --config ./example-app.json complete label
 ```
 
-In `configure`, enter `openrouter`. Setup shows where to create a regular API
-key. If `OPENROUTER_API_KEY` is available in the process environment, answer `yes`
-when setup asks to use it. `configure` and `test` verify the key with OpenRouter
+In `configure`, enter `openrouter` or `vercel`. Setup shows where to create an API
+key (`https://openrouter.ai/settings/keys` or `https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai%2Fapi-keys`).
+If the provider's environment variable (`OPENROUTER_API_KEY` or `AI_GATEWAY_API_KEY`) is available
+in the process environment, answer `yes` when setup asks to use it. `configure` and `test` verify
+the key with the selected provider
 without running a completion. `status` reports the saved selection and local key
 availability without a network request.
 
@@ -40,8 +42,8 @@ To carry settings over from the earlier TOML walkthrough, copy its
 file. The example uses the same app ID to reopen a saved dedicated key.
 See the full example in the [Python guide](../README.md#choose-a-connection).
 
-Both `complete` commands send synthetic prompts to OpenRouter and the serving
-provider. `summary` uses a model selected by size. `label` uses a pinned model
+Both `complete` commands send synthetic prompts to the configured provider and the serving
+model provider. `summary` uses a model selected by size. `label` uses a pinned model
 and prints JSON validated against the example’s nested schema.
 
 Applications can call `camlock.configure_cli(client)` in their own commands and

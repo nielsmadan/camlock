@@ -1,9 +1,9 @@
 # Camlock for TypeScript
 
 The `camlock` npm package is the TypeScript implementation of Camlock: named model tasks and
-explicit OpenRouter connections for applications. It has no runtime dependencies and uses only
-Web-standard APIs (`fetch`, `AbortController`, `TextDecoder`), so it runs on Node.js 22.14 or
-newer, Bun, Deno, edge runtimes and browsers. It ships ESM only.
+explicit model-provider connections (OpenRouter and Vercel AI Gateway) for applications. It has no
+runtime dependencies and uses only Web-standard APIs (`fetch`, `AbortController`, `TextDecoder`),
+so it runs on Node.js 22.14 or newer, Bun, Deno, edge runtimes and browsers. It ships ESM only.
 
 ## Installation
 
@@ -41,6 +41,33 @@ signal's reason. Once `configure` starts saving a verified key, it waits for the
 `Decision.answers` and `Choice.probabilities` are read-only maps. They follow insertion order
 for `Map` inputs and `Object.keys` order for records, which enumerates array-index keys first in
 ascending order.
+
+## Providers and KeyStatus
+
+- **OpenRouter** (`Provider.OPENROUTER`, `OPENROUTER_API_KEY`, key page
+  `https://openrouter.ai/settings/keys`): supports `testConnection`, `keyStatus`, `complete`,
+  `decide`, `choose`, `embed`, `rerank`, `submitBatch`, `batchStatus`, `batchResults`,
+  `cancelBatch`, `deleteBatch`, `modelInfo`, and `listModels`.
+- **Vercel AI Gateway** (`Provider.VERCEL`, `AI_GATEWAY_API_KEY`, key page
+  `https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai%2Fapi-keys`): supports `testConnection`,
+  `keyStatus`, `complete`, `embed`, `rerank`, `modelInfo`, and `listModels`. Calling `decide`,
+  `choose`, or any batch method with `Provider.VERCEL` rejects with `invalid_request`.
+
+`keyStatus(settings)` returns the `KeyStatus` discriminated union
+(`KeyLimitStatus | AccountCreditsStatus`):
+
+```ts
+const status = await client.keyStatus(settings);
+if (status.kind === 'key_limit') {
+  console.log(status.remaining);
+} else {
+  console.log(status.balance);
+}
+```
+
+`KeyLimitStatus` (`kind: 'key_limit'`, OpenRouter) exposes `limit`, `remaining`, `limitReset`,
+`usage`, and `expiresAt`. `AccountCreditsStatus` (`kind: 'account_credits'`, Vercel AI Gateway)
+exposes `balance` and `totalUsed`.
 
 ## Runtime notes
 

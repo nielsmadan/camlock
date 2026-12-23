@@ -279,6 +279,26 @@ mod tests {
             Some(&CamlockError::new(ErrorCode::StoreUnavailable))
         );
         assert_eq!(set_err.to_string(), ErrorCode::StoreUnavailable.message());
+
+        let vercel_call = Arc::new(Mutex::new(None));
+        let vercel_store = KeyringStore::with_backend(
+            "my-app",
+            Box::new(FakeBackend {
+                last_call: Arc::clone(&vercel_call),
+                mode: Mode::Value(Some("vck-secret".to_owned())),
+            }),
+        )?;
+        assert_eq!(
+            vercel_store.get_key(Provider::Vercel)?,
+            Some("vck-secret".to_owned())
+        );
+        assert_eq!(
+            vercel_call.lock().ok().and_then(|guard| guard.clone()),
+            Some(BackendCall::Get {
+                service: service_name("my-app"),
+                user: "vercel".to_owned(),
+            })
+        );
         Ok(())
     }
 }

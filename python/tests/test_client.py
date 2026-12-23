@@ -2,7 +2,6 @@ import json
 import socket
 import subprocess
 import time
-import traceback
 from collections.abc import Callable, Iterator, Sequence
 from decimal import Decimal
 from enum import StrEnum
@@ -12,6 +11,7 @@ from urllib.parse import quote
 
 import httpx
 import pytest
+from conftest import BrokenStore, MemoryStore, _fixture_response, _no_request, _safe_error
 
 from camlock import (
     BatchCounts,
@@ -27,7 +27,7 @@ from camlock import (
     Decision,
     Embeddings,
     ErrorCode,
-    KeyStatus,
+    KeyLimitStatus,
     Message,
     ModelInfo,
     ModelLevel,
@@ -99,26 +99,8 @@ _BATCH_ITEMS = (
 _VALID_STRUCTURED_TEXT = _CASES["structured"]["valid_text"]
 
 
-class MemoryStore:
-    def __init__(self, key: str | None = None) -> None:
-        self.key = key
-        self.actions: list[tuple[str, Provider, str | None]] = []
-
-    def get_key(self, provider: Provider) -> str | None:
-        self.actions.append(("get", provider, None))
-        return self.key
-
-    def set_key(self, provider: Provider, key: str) -> None:
-        self.actions.append(("set", provider, key))
-        self.key = key
-
-
-class BrokenStore:
-    def get_key(self, provider: Provider) -> str | None:
-        raise OSError(_KEY)
-
-    def set_key(self, provider: Provider, key: str) -> None:
-        raise OSError(key)
+def _store(key: str | None = None) -> MemoryStore:
+    return MemoryStore() if key is None else MemoryStore({_PROVIDER: key})
 
 
 class BodyStream(httpx.SyncByteStream):
@@ -147,29 +129,6 @@ def _chat_body(text: str = "Synthetic answer") -> dict[str, Any]:
         "model": _ACTUAL,
         "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": text}}],
     }
-
-
-def _safe_error(error: CamlockError, code: ErrorCode, status: int | None = None) -> None:
-    assert error.code is code
-    assert error.status_code == status
-    assert error.__context__ is None
-    assert error.__cause__ is None
-    trace = "".join(traceback.format_exception(error))
-    assert _KEY not in trace
-    assert "Synthetic prompt" not in trace
-
-
-def _no_request(request: httpx.Request) -> httpx.Response:
-    pytest.fail(f"Unexpected network request to {request.url}")
-
-
-def _fixture_response(case: dict[str, Any]) -> httpx.Response:
-    return httpx.Response(
-        case["status"],
-        headers=case.get("headers"),
-        json=case.get("body"),
-        content=case.get("content"),
-    )
 
 
 @pytest.mark.parametrize("case", _CASES["key_checks"], ids=lambda case: case["name"])
@@ -215,7 +174,7 @@ def test_key_status_reads_key_budget(case: dict[str, Any]) -> None:
             _safe_error(caught.value, ErrorCode(case["error"]), case["status"])
             assert caught.value.retry_after == case.get("retry_after")
         else:
-            assert client.key_status(_ENV) == KeyStatus(_PROVIDER, **case["expected"])
+            assert client.key_status(_ENV) == KeyLimitStatus(_PROVIDER, **case["expected"])
 
     (request,) = requests
     assert (request.method, str(request.url)) == ("GET", _KEY_URL)
@@ -227,7 +186,7 @@ def test_key_status_reads_key_budget(case: dict[str, Any]) -> None:
 
 
 def test_key_status_uses_selected_app_key() -> None:
-    store = MemoryStore(_KEY)
+    store = _store(_KEY)
 
     def send(request: httpx.Request) -> httpx.Response:
         assert request.headers["Authorization"] == f"Bearer {_KEY}"
@@ -235,7 +194,7 @@ def test_key_status_uses_selected_app_key() -> None:
 
     with httpx.Client(transport=httpx.MockTransport(send)) as transport:
         client = Client(environ={}, key_store=store, http_client=transport)
-        assert client.key_status(_APP) == KeyStatus(_PROVIDER, None, None, None, None, None)
+        assert client.key_status(_APP) == KeyLimitStatus(_PROVIDER, None, None, None, None, None)
 
     assert store.actions == [("get", _PROVIDER, None)]
 
@@ -250,7 +209,7 @@ class _HostileKey(str):
 
 def test_key_that_cannot_be_formatted_is_an_invalid_request() -> None:
     with httpx.Client(transport=httpx.MockTransport(_no_request)) as transport:
-        client = Client(environ={}, key_store=MemoryStore(_HostileKey(_KEY)), http_client=transport)
+        client = Client(environ={}, key_store=_store(_HostileKey(_KEY)), http_client=transport)
         with pytest.raises(CamlockError) as caught:
             client.key_status(_APP)
 
@@ -587,7 +546,7 @@ def test_local_status_distinguishes_unconfigured_missing_and_unavailable() -> No
 
 
 def test_environment_selection_reads_the_current_value_for_every_operation() -> None:
-    store = MemoryStore("unused-app-key")
+    store = _store("unused-app-key")
     environment = {_ENV_NAME: "environment-first"}
     requests: list[tuple[str, str, str]] = []
 
@@ -639,7 +598,7 @@ def test_selected_malformed_key_is_present_but_rejected_locally(settings: Settin
     with httpx.Client(transport=httpx.MockTransport(_no_request)) as transport:
         client = Client(
             _TASKS,
-            key_store=MemoryStore(malformed if settings is _APP else "synthetic-good-key"),
+            key_store=_store(malformed if settings is _APP else "synthetic-good-key"),
             environ={_ENV_NAME: malformed if settings is _ENV else "synthetic-good-key"},
             http_client=transport,
         )
@@ -653,13 +612,13 @@ def test_selected_malformed_key_is_present_but_rejected_locally(settings: Settin
 
 
 def test_app_key_check_does_not_store_and_configure_checks_before_writing() -> None:
-    store = MemoryStore("saved-key")
+    store = _store("saved-key")
     tested_keys: list[str] = []
 
     def send(request: httpx.Request) -> httpx.Response:
         assert (request.method, str(request.url)) == ("GET", _KEY_URL)
         tested_keys.append(request.headers["Authorization"])
-        assert store.key == "saved-key"
+        assert store.keys[_PROVIDER] == "saved-key"
         return _accepted_key()
 
     with httpx.Client(transport=httpx.MockTransport(send)) as transport:
@@ -669,7 +628,7 @@ def test_app_key_check_does_not_store_and_configure_checks_before_writing() -> N
         assert client.status(_APP) == ConnectionStatus(_APP, True)
         client.test_connection(_APP)
         client.test_connection(_APP, api_key="explicit-key")
-        assert store.key == "saved-key"
+        assert store.keys[_PROVIDER] == "saved-key"
         assert client.configure(_APP, api_key="replacement-key") is _APP
 
     assert tested_keys == ["Bearer saved-key", "Bearer explicit-key", "Bearer replacement-key"]
@@ -678,14 +637,14 @@ def test_app_key_check_does_not_store_and_configure_checks_before_writing() -> N
         ("get", _PROVIDER, None),
         ("set", _PROVIDER, "replacement-key"),
     ]
-    assert store.key == "replacement-key"
+    assert store.keys[_PROVIDER] == "replacement-key"
 
 
 @pytest.mark.parametrize(
     "status,expected", [(401, ErrorCode.KEY_REJECTED), (200, ErrorCode.MANAGEMENT_KEY)]
 )
 def test_rejected_rotation_preserves_the_saved_key(status: int, expected: ErrorCode) -> None:
-    store = MemoryStore("saved-key")
+    store = _store("saved-key")
 
     def send(request: httpx.Request) -> httpx.Response:
         assert request.headers["Authorization"] == f"Bearer {_KEY}"
@@ -697,7 +656,7 @@ def test_rejected_rotation_preserves_the_saved_key(status: int, expected: ErrorC
             client.configure(_APP, api_key=_KEY)
         _safe_error(caught.value, expected, status)
 
-    assert store.key == "saved-key"
+    assert store.keys[_PROVIDER] == "saved-key"
     assert store.actions == []
 
 
@@ -803,7 +762,7 @@ def test_text_completion_uses_the_level_model_and_returns_the_reported_model() -
     with httpx.Client(transport=httpx.MockTransport(send)) as transport:
         client = Client(
             _TASKS,
-            key_store=MemoryStore(_KEY),
+            key_store=_store(_KEY),
             environ={_ENV_NAME: "other-key"},
             http_client=transport,
         )
@@ -820,7 +779,7 @@ def test_request_options_extend_the_completion_payload(case: dict[str, Any]) -> 
         sent.append(json.loads(request.content))
         return httpx.Response(200, json=_chat_body())
 
-    store = MemoryStore(_KEY)
+    store = _store(_KEY)
     with httpx.Client(transport=httpx.MockTransport(send)) as transport:
         client = Client(_TASKS, key_store=store, http_client=transport)
         if "error" in case:
@@ -921,7 +880,7 @@ def test_decision_sends_named_noul_questions_and_validates_answers(case: dict[st
 
 
 def test_decision_uses_selected_app_key_and_custom_timeout() -> None:
-    store = MemoryStore("synthetic-app-key")
+    store = _store("synthetic-app-key")
     questions = {"seen": _DECISION_QUESTIONS["seen"]}
 
     def send(request: httpx.Request) -> httpx.Response:
@@ -939,7 +898,7 @@ def test_decision_uses_selected_app_key_and_custom_timeout() -> None:
             _APP, "labels", state=_DECISION_STATE, questions=questions, timeout=2.5
         )
         assert decision == Decision(_PROVIDER, _ACTUAL, {"seen": 0.5})
-        store.key = None
+        store.keys[_PROVIDER] = None
         with pytest.raises(CamlockError) as caught:
             client.decide(_APP, "labels", state=_DECISION_STATE, questions=questions)
         _safe_error(caught.value, ErrorCode.MISSING_KEY)
@@ -1044,7 +1003,7 @@ def test_choice_sends_one_choice_question_and_validates_the_answer(case: dict[st
 
 
 def test_choice_uses_selected_app_key_and_custom_timeout() -> None:
-    store = MemoryStore("synthetic-app-key")
+    store = _store("synthetic-app-key")
     options = {"yes": "Synthetic prompt yes", "no": "Synthetic prompt no"}
 
     def send(request: httpx.Request) -> httpx.Response:
@@ -1075,7 +1034,7 @@ def test_choice_uses_selected_app_key_and_custom_timeout() -> None:
         }
         choice = client.choose(_APP, "labels", timeout=2.5, **arguments)
         assert choice == Choice(_PROVIDER, _ACTUAL, "no", {"yes": 0.25, "no": 0.75})
-        store.key = None
+        store.keys[_PROVIDER] = None
         with pytest.raises(CamlockError) as caught:
             client.choose(_APP, "labels", **arguments)
         _safe_error(caught.value, ErrorCode.MISSING_KEY)
@@ -1172,7 +1131,7 @@ def test_embed_sends_base64_request_and_validates_vectors(case: dict[str, Any]) 
 
 
 def test_embed_uses_selected_app_key_and_custom_timeout() -> None:
-    store = MemoryStore("synthetic-app-key")
+    store = _store("synthetic-app-key")
 
     def send(request: httpx.Request) -> httpx.Response:
         assert request.headers["Authorization"] == "Bearer synthetic-app-key"
@@ -1187,7 +1146,7 @@ def test_embed_uses_selected_app_key_and_custom_timeout() -> None:
         client = Client(_TASKS, key_store=store, environ={_ENV_NAME: _KEY}, http_client=transport)
         embeddings = client.embed(_APP, "labels", ("one",), timeout=2.5, dimensions=2)
         assert embeddings == Embeddings(_PROVIDER, _ACTUAL, ((0.5, 1.5),), 2)
-        store.key = None
+        store.keys[_PROVIDER] = None
         with pytest.raises(CamlockError) as caught:
             client.embed(_APP, "labels", ["one"])
         _safe_error(caught.value, ErrorCode.MISSING_KEY)
@@ -1310,7 +1269,7 @@ def test_rerank_sends_request_and_sorts_results(case: dict[str, Any]) -> None:
 
 
 def test_rerank_uses_selected_app_key_and_custom_timeout() -> None:
-    store = MemoryStore("synthetic-app-key")
+    store = _store("synthetic-app-key")
 
     def send(request: httpx.Request) -> httpx.Response:
         assert request.headers["Authorization"] == "Bearer synthetic-app-key"
@@ -1325,7 +1284,7 @@ def test_rerank_uses_selected_app_key_and_custom_timeout() -> None:
         client = Client(_TASKS, key_store=store, environ={_ENV_NAME: _KEY}, http_client=transport)
         ranking = client.rerank(_APP, "labels", query="q", documents=("one",), timeout=2.5)
         assert ranking == Ranking(_PROVIDER, _ACTUAL, (RankedDocument(0, 0.5),))
-        store.key = None
+        store.keys[_PROVIDER] = None
         with pytest.raises(CamlockError) as caught:
             client.rerank(_APP, "labels", query="q", documents=["one"])
         _safe_error(caught.value, ErrorCode.MISSING_KEY)
@@ -2090,7 +2049,7 @@ def test_socket_timeout_overflow_is_an_invalid_request(monkeypatch: pytest.Monke
     ],
 )
 def test_invalid_schemas_fail_before_store_access_or_transport(schema: dict[str, Any]) -> None:
-    store = MemoryStore(_KEY)
+    store = _store(_KEY)
     with httpx.Client(transport=httpx.MockTransport(_no_request)) as transport:
         client = Client(_TASKS, key_store=store, http_client=transport)
         with pytest.raises(CamlockError) as caught:
@@ -2313,7 +2272,7 @@ def test_submit_batch_sends_no_provider_routing(privacy: Privacy) -> None:
 
 
 def test_submit_batch_zdr_fails_before_key_lookup_or_transport() -> None:
-    store = MemoryStore(_KEY)
+    store = _store(_KEY)
     with httpx.Client(transport=httpx.MockTransport(_no_request)) as transport:
         task = Task("labels", {_PROVIDER: _PINNED}, privacy=Privacy.ZDR)
         client = Client([task], key_store=store, http_client=transport)
@@ -2915,7 +2874,7 @@ def test_delete_batch_response_cases(case: dict[str, Any]) -> None:
 
 
 def test_batch_methods_use_the_selected_app_key_and_custom_timeouts() -> None:
-    store = MemoryStore("synthetic-app-key")
+    store = _store("synthetic-app-key")
     seen: list[tuple[str, str, dict[str, float]]] = []
 
     def send(request: httpx.Request) -> httpx.Response:

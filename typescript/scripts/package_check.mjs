@@ -46,10 +46,13 @@ function stage(name) {
 }
 
 function run(command, args, options = {}) {
+  const env = { ...process.env, npm_config_cache: NPM_CACHE, ...options.env };
+  delete env.OPENROUTER_API_KEY;
+  delete env.AI_GATEWAY_API_KEY;
   const result = spawnSync(command, args, {
     cwd: options.cwd ?? PACKAGE,
     encoding: 'utf8',
-    env: { ...process.env, npm_config_cache: NPM_CACHE, ...options.env },
+    env,
   });
   if (result.status !== 0) {
     const detail = `${result.stdout ?? ''}${result.stderr ?? ''}`;

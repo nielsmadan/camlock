@@ -85,6 +85,32 @@ func hasIdentityContentEncoding(_ headers: [String: String]) -> Bool {
         .allSatisfy { asciiCaseInsensitiveEqual(stripUnicodeWhitespace(String($0)), "identity") }
 }
 
+func retryAfter(_ headers: [String: String]) -> Double? {
+    let values = headerValues("Retry-After", in: headers)
+    guard !values.isEmpty else {
+        return nil
+    }
+    let text = stripUnicodeWhitespace(values.joined(separator: ", "))
+    guard isRetryAfterLexeme(text), let seconds = Double(text), seconds.isFinite else {
+        return nil
+    }
+    return seconds
+}
+
+private func isRetryAfterLexeme(_ text: String) -> Bool {
+    let bytes = Array(text.utf8)
+    let integer = bytes.prefix(while: isASCIIDigit)
+    guard !integer.isEmpty else {
+        return false
+    }
+    let rest = bytes.dropFirst(integer.count)
+    guard let dot = rest.first else {
+        return true
+    }
+    let fraction = rest.dropFirst()
+    return dot == UInt8(ascii: ".") && !fraction.isEmpty && fraction.allSatisfy(isASCIIDigit)
+}
+
 private func isUnreservedASCII(_ byte: UInt8) -> Bool {
     switch byte {
     case UInt8(ascii: "A") ... UInt8(ascii: "Z"), UInt8(ascii: "a") ... UInt8(ascii: "z"),
@@ -313,7 +339,7 @@ private final class SessionDelegate: NSObject, URLSessionDataDelegate, Sendable 
             state.continuation.resume(throwing: CamlockError(
                 transportError(error).code,
                 statusCode: statusCode,
-                retryAfter: successful ? nil : OpenRouter.retryAfter(state.headers),
+                retryAfter: successful ? nil : retryAfter(state.headers),
             ))
         } else if let error {
             state.continuation.resume(throwing: error)

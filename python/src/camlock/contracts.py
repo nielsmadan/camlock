@@ -3,13 +3,14 @@ from dataclasses import dataclass
 from decimal import Decimal
 from enum import Enum, StrEnum
 from types import MappingProxyType
-from typing import Any, Literal, Protocol, Self, TypeVar
+from typing import Any, Literal, Protocol, Self, TypeAlias, TypeVar
 
 from .errors import CamlockError, ErrorCode
 
 
 class Provider(StrEnum):
     OPENROUTER = "openrouter"
+    VERCEL = "vercel"
 
 
 class CredentialSource(StrEnum):
@@ -66,6 +67,13 @@ _PROVIDERS = (
         env_var="OPENROUTER_API_KEY",
         instructions="Create a regular API key on your OpenRouter API Keys page.",
     ),
+    ProviderInfo(
+        provider=Provider.VERCEL,
+        label="Vercel AI Gateway",
+        api_key_url="https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai%2Fapi-keys",
+        env_var="AI_GATEWAY_API_KEY",
+        instructions="Create an API key on your Vercel AI Gateway API Keys page.",
+    ),
 )
 
 
@@ -85,6 +93,9 @@ _DEFAULT_MODELS = MappingProxyType(
         (Provider.OPENROUTER, ModelLevel.SMALL): "openai/gpt-5.6-luna",
         (Provider.OPENROUTER, ModelLevel.STANDARD): "openai/gpt-5.6-terra",
         (Provider.OPENROUTER, ModelLevel.LARGE): "openai/gpt-5.6-sol",
+        (Provider.VERCEL, ModelLevel.SMALL): "openai/gpt-5.6-luna",
+        (Provider.VERCEL, ModelLevel.STANDARD): "openai/gpt-5.6-terra",
+        (Provider.VERCEL, ModelLevel.LARGE): "openai/gpt-5.6-sol",
     }
 )
 
@@ -317,13 +328,25 @@ class ConnectionStatus:
 
 
 @dataclass(frozen=True, slots=True)
-class KeyStatus:
+class KeyLimitStatus:
     provider: Provider
     limit: float | None
     remaining: float | None
     limit_reset: str | None
     usage: float | None
     expires_at: str | None
+    kind: Literal["key_limit"] = "key_limit"
+
+
+@dataclass(frozen=True, slots=True)
+class AccountCreditsStatus:
+    provider: Provider
+    balance: float | None
+    total_used: float | None
+    kind: Literal["account_credits"] = "account_credits"
+
+
+KeyStatus: TypeAlias = KeyLimitStatus | AccountCreditsStatus
 
 
 @dataclass(frozen=True, slots=True)

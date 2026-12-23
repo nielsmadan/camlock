@@ -47,6 +47,22 @@ private let fixtureDrivers: [String: [String: String]] = [
         "batch_cancel_responses": "batchCancelResponses",
         "batch_delete_responses": "batchDeleteResponses",
     ],
+    "vercel": [
+        "key_checks": "vercelKeyChecks",
+        "key_status_responses": "vercelKeyStatusResponses",
+        "model_info_responses": "vercelModelInfoResponses",
+        "model_list_responses": "vercelModelListResponses",
+        "http_errors": "vercelHttpErrors",
+        "completion_choices": "vercelCompletionChoices",
+        "completion_responses": "vercelCompletionResponses",
+        "request_options": "vercelRequestOptions",
+        "usage": "vercelUsage",
+        "structured": "vercelStructuredCompletion",
+        "structured.invalid_text": "vercelStructuredCompletion",
+        "embedding_responses": "vercelEmbeddingResponses",
+        "rerank_responses": "vercelRerankResponses",
+        "unsupported_operations": "vercelUnsupportedOperations",
+    ],
 ]
 
 private let testSources: [String: String] = {
@@ -126,7 +142,7 @@ private func isUnrepresentableRequestOption(_ item: JSONObject) -> Bool {
 }
 
 struct FixtureCoverageTests {
-    @Test(arguments: ["contracts", "openrouter"])
+    @Test(arguments: ["contracts", "openrouter", "vercel"])
     func everyFixtureGroupHasADriver(file: String) throws {
         let groups = try fixtureGroups(fixtureObject(named: file))
         let drivers = try #require(fixtureDrivers[file])
@@ -137,7 +153,7 @@ struct FixtureCoverageTests {
                 #expect(body.contains("\"\(component)\""), "\(driver) does not read \(file) \(group)")
             }
             let path = group.split(separator: ".").map { "\"\($0)\"" }.joined(separator: ", ")
-            let loops = ["openRouterCases", "contractCases"].map { "for item in try \($0)(\(path)) {" }
+            let loops = ["openRouterCases", "contractCases", "vercelCases"].map { "for item in try \($0)(\(path)) {" }
             if body.contains("Cases(\(path)") {
                 #expect(
                     loops.contains { body.contains($0) },
@@ -147,7 +163,7 @@ struct FixtureCoverageTests {
         }
     }
 
-    @Test(arguments: ["contracts", "openrouter"])
+    @Test(arguments: ["contracts", "openrouter", "vercel"])
     func everyCaseHasAUniqueIdentifier(file: String) throws {
         for (group, value) in try fixtureGroups(fixtureObject(named: file)) {
             guard case let .array(items) = value else {
@@ -163,20 +179,27 @@ struct FixtureCoverageTests {
         }
     }
 
-    @Test func unrepresentableAllowlistIsExactAndCurrent() throws {
-        let groups = try fixtureGroups(fixtureObject(named: "openrouter"))
+    @Test(arguments: ["openrouter", "vercel"])
+    func unrepresentableAllowlistIsExactAndCurrent(file: String) throws {
+        let groups = try fixtureGroups(fixtureObject(named: file))
         for (group, names) in unrepresentableFixtureCases {
-            let items = try #require(groups[group]?.arrayValue, "allowlisted group \(group) is gone")
+            let items = try #require(groups[group]?.arrayValue, "\(file): allowlisted group \(group) is gone")
                 .compactMap(\.objectValue)
             let present = Set(items.compactMap(caseIdentifier))
-            #expect(names.isSubset(of: present), "stale allowlist entries: \(names.subtracting(present).sorted())")
+            #expect(
+                names.isSubset(of: present),
+                "\(file): stale allowlist entries: \(names.subtracting(present).sorted())",
+            )
             for item in items where names.contains(caseName(item)) {
-                #expect(item["error"]?.stringValue == "invalid_request", "\(caseName(item)) must be rejected")
+                #expect(
+                    item["error"]?.stringValue == "invalid_request",
+                    "\(file) \(caseName(item)) must be rejected",
+                )
             }
         }
         let options = try #require(groups["request_options"]?.arrayValue).compactMap(\.objectValue)
         let unrepresentable = Set(options.filter(isUnrepresentableRequestOption).map(caseName))
-        #expect(unrepresentable == unrepresentableFixtureCases["request_options"])
+        #expect(unrepresentable == unrepresentableFixtureCases["request_options"], "\(file)")
         #expect(Set(unrepresentableFixtureCases.keys) == ["request_options"])
     }
 }

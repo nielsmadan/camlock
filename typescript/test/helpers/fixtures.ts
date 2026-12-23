@@ -13,13 +13,15 @@ import {
   type StrictJsonValue,
 } from '../../src/internal/json.js';
 
-export type FixtureName = 'contracts' | 'openrouter';
+export type FixtureName = 'contracts' | 'openrouter' | 'vercel';
 export type Json = StrictJsonValue | undefined;
 
 export const API = 'https://openrouter.ai/api';
+export const VERCEL_API = 'https://ai-gateway.vercel.sh/v1';
 export const SYNTHETIC_KEY = 'synthetic-sensitive-key';
 export const SYNTHETIC_PROMPT = 'Synthetic prompt';
 export const ENV_NAME = 'OPENROUTER_API_KEY';
+export const VERCEL_ENV_NAME = 'AI_GATEWAY_API_KEY';
 
 const loaded = new Map<FixtureName, StrictJsonObject>();
 

@@ -15,30 +15,39 @@ a connection.
 ```
 
 The credential source is either `environment` or `app_key`. The former selects
-the current value of `OPENROUTER_API_KEY`. The latter selects a dedicated key
-from the host application's credential store. The mapping contains only the
-two selector fields. The host's other settings can surround it in the same
-config file.
+the current value of the provider's environment variable (`OPENROUTER_API_KEY`
+for `openrouter`, `AI_GATEWAY_API_KEY` for `vercel`). The latter selects a
+dedicated key from the host application's credential store. The mapping contains
+only the two selector fields. The host's other settings can surround it in the
+same config file.
 
 An explicit environment selection authorizes use of that variable. Interactive
 setup must confirm the source before sending an ambient key. Every operation
 uses the selected source. Local status reports whether the selected key is
-present. A connection test sends `GET /api/v1/key` and succeeds only when
-OpenRouter accepts a regular API key. Camlock reports `malformed_key` before
+present. A connection test sends `GET /api/v1/key` on OpenRouter (succeeding
+only when OpenRouter accepts a regular API key) or `GET /v1/credits` on Vercel
+AI Gateway (succeeding only when the response is a JSON object with at least a
+valid `balance` or `total_used` field). Camlock reports `malformed_key` before
 sending a credential with invalid characters. Dedicated key setup tests the
 candidate before writing it to the host's store. The host saves the selected
 settings.
 
 ## Key status
 
-`key_status` uses the selected credential and sends `GET /api/v1/key` with
-the same 10-second timeout as the connection test. The response must have a
-`data` object and a boolean `is_management_key`. A management key raises
-`management_key`. `test_connection` continues to return no value on success.
+`key_status` returns a tagged union (`KeyStatus`): `KeyLimitStatus`
+(`kind: "key_limit"`) for OpenRouter and `AccountCreditsStatus`
+(`kind: "account_credits"`) for Vercel AI Gateway.
 
-| Field | Meaning |
+On OpenRouter, `key_status` uses the selected credential and sends
+`GET /api/v1/key` with the same 10-second timeout as the connection test. The
+response must have a `data` object and a boolean `is_management_key`. A
+management key raises `management_key`. `test_connection` continues to return no
+value on success.
+
+| Field (`KeyLimitStatus`) | Meaning |
 | --- | --- |
-| `provider` | Provider that issued the selected key. |
+| `kind` | `"key_limit"`. |
+| `provider` | Provider that issued the selected key (`openrouter`). |
 | `limit` | Spending limit on the key, in US dollars. |
 | `remaining` | Amount left under this key's own limit, in US dollars, read from `limit_remaining`. It is not an account balance. |
 | `limit_reset` | Provider's interval label for the reset, such as `daily`. The label is opaque; Camlock does not interpret it. An absent value means none was reported. |
@@ -52,6 +61,22 @@ strings. A key with no spending limit reports both `limit` and `remaining` as
 absent. Checking the account credit balance via `GET /api/v1/credits` requires
 a management key, which Camlock rejects.
 
+On Vercel AI Gateway, `key_status` uses the selected credential and sends
+`GET /v1/credits` with the 10-second timeout. The response must be a JSON object
+with at least one valid `balance` or `total_used` field; otherwise both
+`test_connection` and `key_status` raise `invalid_response`.
+
+| Field (`AccountCreditsStatus`) | Meaning |
+| --- | --- |
+| `kind` | `"account_credits"`. |
+| `provider` | Provider that issued the selected key (`vercel`). |
+| `balance` | Account credit balance, in US dollars. Finite negative values clamp to `0.0`. |
+| `total_used` | Total account credits used, in US dollars. Negative values are dropped to absent. |
+
+Vercel amounts parse from finite JSON numbers or strict ASCII decimal strings
+matching `-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?`. Non-finite, overflowing, or
+malformed values are reported as absent.
+
 ## Model selection
 
 Each task has a unique nonblank name and chooses one model policy. A size uses
@@ -62,23 +87,24 @@ Sizes apply to synchronous and batch completions only. Every other request
 kind needs a concrete model ID and raises `invalid_task` for a size, before
 any key lookup or request.
 
-| Size | OpenRouter default |
-| --- | --- |
-| `small` | `openai/gpt-5.6-luna` |
-| `standard` | `openai/gpt-5.6-terra` |
-| `large` | `openai/gpt-5.6-sol` |
+| Size | OpenRouter default | Vercel AI Gateway default |
+| --- | --- | --- |
+| `small` | `openai/gpt-5.6-luna` | `openai/gpt-5.6-luna` |
+| `standard` | `openai/gpt-5.6-terra` | `openai/gpt-5.6-terra` |
+| `large` | `openai/gpt-5.6-sol` | `openai/gpt-5.6-sol` |
 
 ## Privacy
 
 Each task has a privacy level. The level defaults to `standard` and applies to
-`complete`, `decide`, `choose`, `embed`, and `rerank`. OpenRouter routing adds
-the task's constraint to the account's own privacy settings.
+`complete`, `decide`, `choose`, `embed`, and `rerank` on OpenRouter, and to
+`complete`, `embed`, and `rerank` on Vercel AI Gateway. Routing adds the task's
+constraint to the account's own privacy settings.
 
-| Level | OpenRouter routing |
-| --- | --- |
-| `standard` | Adds no provider routing fields. |
-| `no_training` | Sets `provider.data_collection` to `"deny"`, which excludes providers that may store data. |
-| `zdr` | Sets `provider.zdr` to `true`. |
+| Level | OpenRouter routing | Vercel AI Gateway routing |
+| --- | --- | --- |
+| `standard` | Adds no provider routing fields. | Adds no `providerOptions`. |
+| `no_training` | Sets `provider.data_collection` to `"deny"`, which excludes providers that may store data. | Sets `providerOptions.gateway.disallowPromptTraining` to `true`. |
+| `zdr` | Sets `provider.zdr` to `true`. | Sets `providerOptions.gateway.zeroDataRetention` to `true`. |
 
 With `zdr`, OpenRouter also treats Safety Retention endpoints as eligible
 unless the account's privacy settings are "ZDR only". Those endpoints may
@@ -86,21 +112,23 @@ retain prompts and responses to prevent abuse, never for training. Camlock
 never weakens the account's settings.
 
 For batch completions, `zdr` is rejected before key lookup or request and
-`no_training` sends no routing object; see [Batch completions](#batch-completions). Structured
-completions include `require_parameters: true` in the same
-`provider` object. Key checks carry no task routing fields. An HTTP 404 with
+`no_training` sends no routing object; see [Batch completions](#batch-completions). On
+OpenRouter, structured completions include `require_parameters: true` in the same
+`provider` object. Key checks carry no task routing fields. On OpenRouter, an HTTP 404 with
 `error.metadata.failed_routing_step` equal to `"Filter by Data Policy"` raises
 `privacy_unavailable`; the same body inside a 200 envelope whose embedded
 `error.code` is 404 does too. Every other response keeps its usual mapping,
-including 404s with a different or non-string step. The account's privacy settings can cause this failure
+including 404s with a different or non-string step. (Vercel AI Gateway maps HTTP
+400 with `error.type` equal to `"no_zdr_providers_available"`; see
+[Vercel AI Gateway](#vercel-ai-gateway).) The account's privacy settings can cause this failure
 at any task level, including `standard`.
 
 ## Completion
 
 Camlock sends one synchronous, non-streaming completion request with the task's
 model and the host's messages. `Completion.model` is the model reported by
-OpenRouter. The host decides which prompts and schemas can be sent to OpenRouter
-and the serving provider.
+the provider. The host decides which prompts and schemas can be sent to the
+configured provider and the serving model provider.
 
 A request can set a reasoning effort of `none`, `minimal`, `low`, `medium`,
 `high`, `xhigh`, or `max`. Camlock sends it as `reasoning.effort`. Models
@@ -113,7 +141,7 @@ as `max_tokens`. The cap covers reasoning and visible output together. A
 completion that reaches it fails with `incomplete_response`. Any other cap
 value fails with `invalid_request` before Camlock sends the request.
 
-`Completion.usage` reports OpenRouter's `prompt_tokens`, `completion_tokens`,
+`Completion.usage` reports the provider's `prompt_tokens`, `completion_tokens`,
 `completion_tokens_details.reasoning_tokens`, and `cost` in US dollars. A
 missing, negative, or wrongly typed field is reported as absent, and a response
 without a usage object has no usage. The usage shape never fails a completion.
@@ -324,7 +352,7 @@ be a positive multiple of 4 and holds little-endian float32 values. Every value
 must be finite. All vectors share one nonzero length, equal to `dimensions` when
 given. Any violation raises `invalid_response`. Camlock returns vectors as tuples
 of Python floats, about 32 bytes each in memory, with `Embeddings.dimensions`
-set to the vector length and the model reported by OpenRouter.
+set to the vector length and the model reported by the provider.
 
 Usage maps `prompt_tokens` and `cost`; completion and reasoning tokens are
 absent. The default timeout is 60 seconds for each of the connect, read, write,
@@ -354,7 +382,8 @@ integer `index`, not a boolean, within the documents and unique across results,
 and a finite `relevance_score`. The echoed `document` is ignored. Any violation
 raises `invalid_response`. Camlock returns `RankedDocument` items sorted by
 `relevance_score`, highest first, keeping the provider's order for ties, with the
-model reported by OpenRouter.
+model reported by the provider (on Vercel AI Gateway, the requested model ID when
+`model` is omitted or `null`).
 
 The score range is model-specific and not checked, and scores are only
 comparable within one model. A document missing from `results` was not
@@ -374,7 +403,9 @@ workflow.
 
 ## Model catalog
 
-`model_info` and `list_models` read OpenRouter's public model catalog. They take
+`model_info` and `list_models` read the configured provider's public model
+catalog. The endpoints and rules below describe OpenRouter; see
+[Vercel AI Gateway](#vercel-ai-gateway) for Vercel's catalog. They take
 a provider instead of settings, send no `Authorization` header, never read a
 key, and work before setup. A call makes two requests (fewer in the cases below), and its timeout (10
 seconds for `model_info`, 30 for `list_models`) applies to each request
@@ -450,8 +481,8 @@ a 404 there is `provider_error`.
 returns every matching model and `zdr` only those with `zdr_available`.
 `no_training` raises `invalid_request` before any request, because no public
 data confirms which endpoints do not train. `model_info` uses the task's own
-privacy. In a ZDR-scoped call, `list_models` with `zdr` or `model_info` for a
-`zdr` task, `structured_output` also requires a counted ZDR endpoint whose own
+privacy. On OpenRouter, in a ZDR-scoped call (`list_models` with `zdr` or `model_info`
+for a `zdr` task), `structured_output` also requires a counted ZDR endpoint whose own
 `supported_parameters` lists `structured_outputs`. Prices stay model-level; a
 ZDR endpoint can cost more than the model's listed price.
 
@@ -523,6 +554,47 @@ finite `f64` range fail `Completion.parsed` conversion with `invalid_structured_
 structured-output JSON parsing rejects unpaired `\uD800`–`\uDFFF` escapes and decodes
 UTF-8, UTF-16, and UTF-32 bodies with BOM detection.
 
+## Vercel AI Gateway
+
+Vercel AI Gateway uses `provider: "vercel"`, environment variable
+`AI_GATEWAY_API_KEY`, key page `https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai%2Fapi-keys`,
+and base URL `https://ai-gateway.vercel.sh/v1`.
+
+Supported operations are `test_connection` (`GET /v1/credits`), `key_status`
+(`GET /v1/credits` returning `AccountCreditsStatus`), `complete`
+(`POST /v1/chat/completions`, omitting OpenRouter's `provider` object and
+`require_parameters` on structured completions), `embed` (`POST /v1/embeddings`),
+`rerank` (`POST /v1/rerank`, sending `return_documents: false` and falling back to
+the requested model ID when `model` is omitted or `null`), `model_info`, and
+`list_models` (public `GET /v1/models` with no `Authorization` header).
+
+Unsupported operations (`decide`, `choose`, `submit_batch`, `batch_status`,
+`batch_results`, `cancel_batch`, `delete_batch`) reject with `invalid_request`
+after settings validation and before task lookup, key lookup, store access,
+schema preparation, or network access.
+
+On `GET /v1/models`, `model_info` matches `id` exactly (missing in a 200 list
+raises `invalid_task` with status absent; HTTP 404 raises `provider_error` with
+status 404). `context_length` reads `context_window`, pricing reads `input`,
+`output`, `input_cache_read`, and `input_cache_write` (with `request` absent),
+`type` maps `language` to `completion`, `embedding` to `embedding`, and
+`reranking` to `rerank`, `structured_output` ignores task privacy (including `zdr`)
+and is true when `tags` includes `"structured-output"` or `supported_parameters`
+includes `"structured_outputs"`, and `zdr_available` is always `false`. `list_models` with `privacy: "zdr"`
+returns an empty list without sending a network request; `privacy: "no_training"`
+raises `invalid_request` before any network request.
+
+HTTP error mapping maps 400 with `error.type == "no_zdr_providers_available"` to
+`privacy_unavailable`; other 400, 413, and 422 to `invalid_request`; 401 to
+`key_rejected`; 402 to `credits_required`; 403 to `forbidden`; 404 to
+`provider_error`; 408 and 504 to `timeout`; 429 to `rate_limited`; and 5xx to
+`provider_error`. Inside a 2xx envelope, an integer `error.code` is remapped
+through that same status table (including `413` to `invalid_request`), keeping
+the 2xx HTTP status; any other embedded error maps to `provider_error`.
+Unauthenticated catalog calls remap `key_rejected`,
+`forbidden`, and `credits_required` to `provider_error` with status kept.
+[Vercel fixtures](fixtures/vercel.json)
+
 ## Conformance fixtures
 
 [Contract fixtures](fixtures/contracts.json) contain supported settings,
@@ -536,7 +608,9 @@ usage objects, binary decision answers, choice answers, embedding responses,
 rerank responses, model lookups under `model_info_responses`, model lists
 under `model_list_responses`, and batch jobs under `batch_submit_responses`,
 `batch_status_responses`, `batch_results_responses`, `batch_cancel_responses`,
-and `batch_delete_responses`.
+and `batch_delete_responses`. The [Vercel fixtures](fixtures/vercel.json)
+follow the same shape for Vercel AI Gateway's supported operations and add
+`unsupported_operations`.
 A case may carry `arguments`, keyword arguments merged over the test's defaults,
 and either `error` (with an optional `retry_after`) or `expected`, the result
 fields without `provider`, including `usage` as a field mapping or `null`.

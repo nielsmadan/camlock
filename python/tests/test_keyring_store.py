@@ -1,6 +1,7 @@
 import sys
 from ctypes import POINTER, c_void_p, cast
 from dataclasses import dataclass
+from hashlib import sha256
 from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
@@ -54,12 +55,23 @@ class _WindowsCredential:
 class WinVaultKeyring(Backend):
     __module__ = "keyring.backends.Windows"
 
+    def __init__(self) -> None:
+        super().__init__()
+        self.credentials: dict[str, tuple[str, str]] = {}
+
     def _read_credential(self, target: str) -> _WindowsCredential | None:
-        key = self.get_password(target, _PROVIDER.value)
-        return None if key is None else _WindowsCredential(_PROVIDER.value, key)
+        self.calls.append(("get", target, ""))
+        if self.broken:
+            raise RuntimeError(_KEY)
+        entry = self.credentials.get(target.casefold())
+        return None if entry is None else _WindowsCredential(entry[0], entry[1])
 
     def _set_password(self, target: str, username: str, password: str) -> None:
-        self.set_password(target, username, password)
+        self.calls.append(("set", target, username))
+        if self.broken:
+            raise RuntimeError(password)
+        self.credentials[target.casefold()] = (username, password)
+        self.passwords[target.casefold(), username] = password
 
 
 class Keyring(Backend):
@@ -113,6 +125,20 @@ def test_native_keyring_is_namespaced_by_app_and_provider(monkeypatch: pytest.Mo
     assert second.get_key(_PROVIDER) == "other-app-key"
     assert set(backend.passwords.values()) == {_KEY, "other-app-key"}
     assert {username for _, username in backend.passwords} == {"openrouter"}
+
+
+def test_two_providers_coexist_in_windows_keyring(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = WinVaultKeyring()
+    _mock_keyring(monkeypatch, backend)
+    legacy_target = f"camlock:{sha256(b'example.app').hexdigest()}"
+    backend.credentials[legacy_target] = ("openrouter", "openrouter-synthetic-key")
+    store = KeyringStore("example.app")
+
+    store.set_key(Provider.VERCEL, "vercel-synthetic-key")
+
+    assert store.get_key(Provider.OPENROUTER) == "openrouter-synthetic-key"
+    assert store.get_key(Provider.VERCEL) == "vercel-synthetic-key"
+    assert set(backend.credentials) == {legacy_target, f"{legacy_target}:vercel"}
 
 
 def test_windows_primary_for_another_username_stays_unavailable(
@@ -311,9 +337,9 @@ def test_chainer_selects_one_native_backend(monkeypatch: pytest.MonkeyPatch) -> 
 
     ((service, username),) = first_native.passwords
     assert first_native.calls == [
-        ("get", service, username),
+        ("get", service, ""),
         ("set", service, username),
-        ("get", service, username),
+        ("get", service, ""),
     ]
     assert plaintext.calls == second_native.calls == []
 

@@ -8,6 +8,14 @@
       {
         "name": "dedicated_app_key",
         "mapping": {"provider": "openrouter", "credential_source": "app_key"}
+      },
+      {
+        "name": "vercel_environment",
+        "mapping": {"provider": "vercel", "credential_source": "environment"}
+      },
+      {
+        "name": "vercel_dedicated_app_key",
+        "mapping": {"provider": "vercel", "credential_source": "app_key"}
       }
     ],
     "invalid": [
@@ -62,9 +70,12 @@
     ]
   },
   "level_models": [
-    {"provider": "openrouter", "level": "small", "expected": "openai/gpt-5.6-luna"},
-    {"provider": "openrouter", "level": "standard", "expected": "openai/gpt-5.6-terra"},
-    {"provider": "openrouter", "level": "large", "expected": "openai/gpt-5.6-sol"}
+    {"name": "openrouter_small", "provider": "openrouter", "level": "small", "expected": "openai/gpt-5.6-luna"},
+    {"name": "openrouter_standard", "provider": "openrouter", "level": "standard", "expected": "openai/gpt-5.6-terra"},
+    {"name": "openrouter_large", "provider": "openrouter", "level": "large", "expected": "openai/gpt-5.6-sol"},
+    {"name": "vercel_small", "provider": "vercel", "level": "small", "expected": "openai/gpt-5.6-luna"},
+    {"name": "vercel_standard", "provider": "vercel", "level": "standard", "expected": "openai/gpt-5.6-terra"},
+    {"name": "vercel_large", "provider": "vercel", "level": "large", "expected": "openai/gpt-5.6-sol"}
   ],
   "pinned_models": [
     {
@@ -72,6 +83,21 @@
       "provider": "openrouter",
       "models": {"openrouter": "example/model-v1:variant"},
       "expected": "example/model-v1:variant"
+    },
+    {
+      "name": "vercel_explicit_id",
+      "provider": "vercel",
+      "models": {"vercel": "example/vercel-model-v1"},
+      "expected": "example/vercel-model-v1"
+    },
+    {
+      "name": "multi_provider_map_selects_vercel",
+      "provider": "vercel",
+      "models": {
+        "openrouter": "example/openrouter-model-v1",
+        "vercel": "example/vercel-model-v1"
+      },
+      "expected": "example/vercel-model-v1"
     }
   ]
 }

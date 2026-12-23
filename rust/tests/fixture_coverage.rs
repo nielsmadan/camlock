@@ -6,6 +6,7 @@ use support::contracts::contract_drivers;
 use support::openrouter::{
     UNREPRESENTABLE_REQUEST_OPTIONS, is_unrepresentable_request_option, openrouter_drivers,
 };
+use support::vercel::{VERCEL_UNREPRESENTABLE_REQUEST_OPTIONS, vercel_drivers};
 use support::{case_identifier, fixture_groups, load_fixture, req_arr, req_str};
 
 const EXPECTED_CONTRACT_GROUPS: &[&str] = &[
@@ -39,6 +40,23 @@ const EXPECTED_OPENROUTER_GROUPS: &[&str] = &[
     "batch_results_responses",
     "batch_cancel_responses",
     "batch_delete_responses",
+];
+
+const EXPECTED_VERCEL_GROUPS: &[&str] = &[
+    "key_checks",
+    "key_status_responses",
+    "model_info_responses",
+    "model_list_responses",
+    "http_errors",
+    "completion_choices",
+    "completion_responses",
+    "request_options",
+    "usage",
+    "structured",
+    "structured.invalid_text",
+    "embedding_responses",
+    "rerank_responses",
+    "unsupported_operations",
 ];
 
 fn verify_fixture_file(
@@ -87,8 +105,10 @@ fn verify_fixture_file(
 fn all_fixture_groups_have_drivers_and_unique_case_ids() -> Result<(), String> {
     let contract_keys = contract_drivers().into_keys().collect();
     let openrouter_keys = openrouter_drivers().into_keys().collect();
+    let vercel_keys = vercel_drivers().into_keys().collect();
     verify_fixture_file("contracts", EXPECTED_CONTRACT_GROUPS, &contract_keys)?;
     verify_fixture_file("openrouter", EXPECTED_OPENROUTER_GROUPS, &openrouter_keys)?;
+    verify_fixture_file("vercel", EXPECTED_VERCEL_GROUPS, &vercel_keys)?;
     Ok(())
 }
 
@@ -104,34 +124,37 @@ fn unrepresentable_request_options_allowlist_is_exact() -> Result<(), String> {
         "boolean_max_output_tokens",
         "string_max_output_tokens",
     ];
-    if UNREPRESENTABLE_REQUEST_OPTIONS != expected_allowlist.as_slice() {
-        return Err(format!(
-            "allowlist changed: {UNREPRESENTABLE_REQUEST_OPTIONS:?}"
-        ));
-    }
-
-    let fixture = load_fixture("openrouter")?;
-    let groups = fixture_groups(&fixture)?;
-    let options = req_arr(
-        groups
-            .get("request_options")
-            .ok_or_else(|| "missing request_options".to_owned())?,
-        "request_options",
-    )?;
-    let mut unrepresentable = Vec::new();
-    for item in options {
-        let id = req_str(item, "name", "request_options")?;
-        if is_unrepresentable_request_option(item) {
-            if req_str(item, "error", id)? != "invalid_request" {
-                return Err(format!("{id}: expected error invalid_request"));
-            }
-            unrepresentable.push(id);
+    for (name, allowlist) in [
+        ("openrouter", UNREPRESENTABLE_REQUEST_OPTIONS),
+        ("vercel", VERCEL_UNREPRESENTABLE_REQUEST_OPTIONS),
+    ] {
+        if allowlist != expected_allowlist.as_slice() {
+            return Err(format!("{name}: allowlist changed: {allowlist:?}"));
         }
-    }
-    if unrepresentable != expected_allowlist {
-        return Err(format!(
-            "unrepresentable mismatch: actual={unrepresentable:?} expected={expected_allowlist:?}"
-        ));
+
+        let fixture = load_fixture(name)?;
+        let groups = fixture_groups(&fixture)?;
+        let options = req_arr(
+            groups
+                .get("request_options")
+                .ok_or_else(|| format!("{name}: missing request_options"))?,
+            "request_options",
+        )?;
+        let mut unrepresentable = Vec::new();
+        for item in options {
+            let id = req_str(item, "name", "request_options")?;
+            if is_unrepresentable_request_option(item) {
+                if req_str(item, "error", id)? != "invalid_request" {
+                    return Err(format!("{name}:{id}: expected error invalid_request"));
+                }
+                unrepresentable.push(id);
+            }
+        }
+        if unrepresentable != expected_allowlist {
+            return Err(format!(
+                "{name}: unrepresentable mismatch: actual={unrepresentable:?} expected={expected_allowlist:?}"
+            ));
+        }
     }
     Ok(())
 }

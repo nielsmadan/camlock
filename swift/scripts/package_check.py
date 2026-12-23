@@ -39,7 +39,36 @@ final class SyntheticTransport: HTTPTransport, @unchecked Sendable {
         record("\(request.method.rawValue) \(path)\(query.isEmpty ? "" : "?" + query)")
         let body = request.body.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
         let authorized = request.headers.contains { $0.key.lowercased() == "authorization" && $0.value == "Bearer synthetic-key" }
+        let vercelAuthorized = request.headers.contains { $0.key.lowercased() == "authorization" && $0.value == "Bearer synthetic-vercel-key" }
         switch (request.method.rawValue, path) {
+        case ("GET", "/api/v1/key"):
+            try expect(authorized, "key status authorization")
+            return try json(["data": ["is_management_key": false, "limit": 5, "limit_remaining": 3.5, "usage": 1.5]])
+        case ("GET", "/v1/credits"):
+            try expect(vercelAuthorized, "vercel credits authorization")
+            return try json(["balance": "12.50", "total_used": "3.25"])
+        case ("POST", "/v1/chat/completions"):
+            try expect(vercelAuthorized, "vercel chat authorization")
+            let schema = ((body?["response_format"] as? [String: Any])?["json_schema"] as? [String: Any])?["schema"]
+            let content = schema == nil ? "Synthetic vercel summary." : #"{"label":{"category":"billing","reason":"Duplicate"}}"#
+            return try json(["model": body?["model"] ?? "", "choices": [["finish_reason": "stop", "message": ["content": content]]],
+                             "usage": ["prompt_tokens": 3, "completion_tokens": 2, "cost": 0.0001]])
+        case ("POST", "/v1/embeddings"):
+            try expect(vercelAuthorized, "vercel embed authorization")
+            let vectors: [[Float]] = [[0.25, 0.5], [1, 2]]
+            let data = vectors.enumerated().map { index, vector -> [String: Any] in
+                var bytes = Data()
+                for value in vector { withUnsafeBytes(of: value.bitPattern.littleEndian) { bytes.append(contentsOf: $0) } }
+                return ["index": index, "embedding": bytes.base64EncodedString()]
+            }
+            return try json(["model": "example/serving-vercel-embedding", "data": data,
+                             "usage": ["prompt_tokens": 6, "total_tokens": 6]])
+        case ("POST", "/v1/rerank"):
+            try expect(vercelAuthorized, "vercel rerank authorization")
+            return try json(["results": [["index": 0, "relevance_score": 0.25], ["index": 2, "relevance_score": 0.75]]])
+        case ("GET", "/v1/models"):
+            try expect(!request.headers.keys.contains { $0.lowercased() == "authorization" }, "vercel models anonymous")
+            return try json(["data": [vercelEntry]])
         case ("POST", "/api/v1/chat/completions"):
             try expect(authorized, "chat authorization")
             let schema = ((body?["response_format"] as? [String: Any])?["json_schema"] as? [String: Any])?["schema"]
@@ -103,6 +132,11 @@ final class SyntheticTransport: HTTPTransport, @unchecked Sendable {
         "endpoints": ["/api/v1/embeddings"],
     ]
 
+    private let vercelEntry: [String: Any] = [
+        "id": "example/vercel-embed", "name": "Example: Vercel Embed", "type": "embedding",
+        "context_window": 8192, "pricing": ["input": "0.00000002", "output": "0"],
+    ]
+
     private func json(_ value: [String: Any], status: Int = 200) throws -> HTTPResponse {
         HTTPResponse(statusCode: status, headers: ["Content-Type": "application/json"],
                      body: try JSONSerialization.data(withJSONObject: value))
@@ -138,24 +172,34 @@ let labelSchema: JSONObject = [
 
         let memory = InMemoryKeyStore()
         try memory.setKey("stored-key", for: .openrouter)
-        try expect(try memory.getKey(for: .openrouter) == "stored-key", "InMemoryKeyStore")
+        try memory.setKey("stored-vercel-key", for: .vercel)
+        try expect(try memory.getKey(for: .openrouter) == "stored-key", "InMemoryKeyStore openrouter")
+        try expect(try memory.getKey(for: .vercel) == "stored-vercel-key", "InMemoryKeyStore vercel")
         _ = try KeychainStore(appID: "io.example.camlock-probe")
         _ = try KeychainStore(appID: "io.example.camlock-probe", mode: .legacyLogin)
 
         let embedModel = "example/embedding-model"
+        let vercelEmbedModel = "example/vercel-embed"
         let tasks = try [
             ModelTask(name: "summary", model: .level(.small)),
             ModelTask(name: "labels", model: .level(.standard)),
             ModelTask(name: "review", model: .models([.openrouter: "example/decision-model"])),
-            ModelTask(name: "embed", model: .models([.openrouter: embedModel])),
-            ModelTask(name: "rank", model: .models([.openrouter: "example/rerank-model"])),
+            ModelTask(name: "embed", model: .models([.openrouter: embedModel, .vercel: vercelEmbedModel])),
+            ModelTask(name: "rank", model: .models([.openrouter: "example/rerank-model", .vercel: "example/vercel-rerank"])),
             ModelTask(name: "batch", model: .models([.openrouter: "example/batch-model"])),
         ]
         let transport = SyntheticTransport()
-        let client = try Client(tasks: tasks, keyStore: memory, environment: ["OPENROUTER_API_KEY": "synthetic-key"],
-                                transport: transport)
+        let client = try Client(
+            tasks: tasks, keyStore: memory,
+            environment: ["OPENROUTER_API_KEY": "synthetic-key", "AI_GATEWAY_API_KEY": "synthetic-vercel-key"],
+            transport: transport
+        )
         try expect(client.canSaveKeys, "canSaveKeys")
         try expect(try client.status(for: settings).keyAvailable, "status")
+        let keyStatus = try await client.keyStatus(settings)
+        guard case let .keyLimit(limitStatus) = keyStatus,
+              limitStatus.provider == .openrouter && limitStatus.limit == 5 && limitStatus.remaining == 3.5
+        else { throw ProbeFailure.failed("openrouter keyStatus") }
         let messages = [Message(role: .user, content: "Synthetic prompt")]
 
         let summary = try await client.complete(settings, task: "summary", messages: messages)
@@ -196,8 +240,35 @@ let labelSchema: JSONObject = [
         try expect(page.results[1].completion == nil && page.results[1].error != nil, "batch item error")
         _ = try await client.cancelBatch(settings, batchID: job.id)
         try await client.deleteBatch(settings, batchID: job.id)
-        try expect(transport.steps.count == 15, "request count \(transport.steps.count)")
-        print("External Git consumer: settings, tasks, key stores, completion, decide, choose, embed, rerank, catalog and batch flows passed")
+
+        let vercelSettings = try ConnectionSettings.fromMapping(["provider": "vercel", "credential_source": "environment"])
+        try expect(vercelSettings == ConnectionSettings(provider: .vercel, credentialSource: .environment), "vercel fromMapping")
+        try expect(try client.status(for: vercelSettings).keyAvailable, "vercel status")
+        try await client.testConnection(vercelSettings)
+        let vercelKeyStatus = try await client.keyStatus(vercelSettings)
+        guard case let .accountCredits(credits) = vercelKeyStatus,
+              credits.provider == .vercel && credits.balance == 12.5 && credits.totalUsed == 3.25
+        else { throw ProbeFailure.failed("vercel keyStatus") }
+        let vercelSummary = try await client.complete(vercelSettings, task: "summary", messages: messages)
+        try expect(vercelSummary.provider == .vercel && vercelSummary.text == "Synthetic vercel summary.", "vercel completion")
+        let vercelStructured = try await client.complete(vercelSettings, task: "labels", messages: messages, schema: labelSchema)
+        try expect(try vercelStructured.decode(Label.self) == label, "vercel structured decode")
+        let vercelEmbeddings = try await client.embed(vercelSettings, task: "embed", texts: ["a", "b"], dimensions: 2)
+        try expect(vercelEmbeddings.provider == .vercel && vercelEmbeddings.dimensions == 2, "vercel embed")
+        let vercelRanking = try await client.rerank(vercelSettings, task: "rank", query: "q", documents: ["a", "b", "c"], topN: 2)
+        try expect(vercelRanking.provider == .vercel && vercelRanking.model == "example/vercel-rerank", "vercel rerank")
+        let vercelInfo = try await client.modelInfo(provider: .vercel, task: "embed")
+        try expect(vercelInfo.provider == .vercel && vercelInfo.requestKinds == [.embedding] && !vercelInfo.zdrAvailable, "vercel modelInfo")
+        let vercelModels = try await client.listModels(provider: .vercel, kind: .embedding)
+        try expect(vercelModels.count == 1 && vercelModels[0].model == vercelEmbedModel, "vercel listModels")
+        let vercelZDR = try await client.listModels(provider: .vercel, kind: .embedding, privacy: .zdr)
+        try expect(vercelZDR.isEmpty, "vercel zdr listModels")
+        do {
+            _ = try await client.decide(vercelSettings, task: "review", state: "s", questions: ["q": "Q?"])
+            throw ProbeFailure.failed("vercel decide succeeded")
+        } catch let error as CamlockError { try expect(error.code == .invalidRequest, "vercel decide error") }
+        try expect(transport.steps.count == 24, "request count \(transport.steps.count)")
+        print("External Git consumer: settings, tasks, key stores, OpenRouter and Vercel AI Gateway flows passed")
     }
 }
 '''
@@ -216,7 +287,11 @@ PACKAGE_ROOTS = ["swift/Sources", "swift/Tests", "spec/fixtures"]
 
 
 def isolated_environment():
-    inherited = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    inherited = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("GIT_") and key not in {"OPENROUTER_API_KEY", "AI_GATEWAY_API_KEY"}
+    }
     return inherited | {
         "GIT_CONFIG_GLOBAL": "/dev/null",
         "GIT_CONFIG_NOSYSTEM": "1",

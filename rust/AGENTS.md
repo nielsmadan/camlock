@@ -6,7 +6,7 @@ Camlock for Rust is the `camlock` crate (edition 2024, resolver 3): synchronous 
 `expect_used`, `panic`, `indexing_slicing`, `todo`, and `unimplemented`. Never include keys,
 prompts, or raw provider responses in error messages; `HttpRequest`, `HttpResponse`,
 `InMemoryKeyStore`, and `KeyringStore` implement redacted `Debug`. Tests and package QA
-must never call OpenRouter or read/write a real OS credential store, and never call
+must never call live providers or read/write a real OS credential store, and never call
 `std::env::set_var` or `std::env::remove_var` (inject `EnvLookup` instead).
 
 Behavior matches `../python`, `../swift`, `../typescript`, and `../spec`; tests read the
@@ -23,7 +23,7 @@ pollution — `submit_batch` streams exact `["endpoint", "model", "requests"]` o
 `write_strict_json` to keep schema lexemes lossless); schema preparation and validation run
 on an 8 MiB worker thread using Rust's `regex` crate with size/DFA/nest limits (`prepare_schema`
 is bounded by step and regex caps, while the 3s wall-clock timeout applies only to structured
-output evaluation and batch page budgets); `internal::openrouter` stays sans-IO so an optional
+output evaluation and batch page budgets); `internal::openrouter` and `internal::vercel` stay sans-IO so an optional
 async client feature can reuse it; `UreqTransport` keeps `gzip`/`brotli`/`charset` disabled,
 sets `.proxy(None)` and `.max_redirects(0)`, configures all 6 per-phase timeouts, and enforces
 the 16 MiB body cap; `examples/cli` checks `symlink_metadata`, `file_revision`, and

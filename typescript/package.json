@@ -1,7 +1,7 @@
 {
   "name": "camlock",
   "version": "0.0.0",
-  "description": "Named model tasks and explicit OpenRouter connections for applications",
+  "description": "Named model tasks and explicit model-provider connections for applications",
   "license": "MIT",
   "repository": {
     "type": "git",

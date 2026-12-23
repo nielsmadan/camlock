@@ -3,7 +3,7 @@
 Camlock for TypeScript is the `camlock` npm package: ESM only, zero runtime dependencies,
 Web-standard APIs only (Node 22.14+, Bun, Deno, edge, browsers). Never include keys, prompts or
 raw provider responses in error messages, and keep tests on synthetic `fetch` and in-memory key
-stores. Never call OpenRouter or a real credential store from tests.
+stores. Never call live providers or a real credential store from tests.
 
 Behavior matches `../python`, `../swift` and `../spec`; the tests read the shared fixtures from
 `../spec/fixtures`, and `fixture-coverage.test.ts` fails until every fixture section has a

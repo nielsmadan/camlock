@@ -85,7 +85,13 @@ def main() -> None:
     uv = shutil.which("uv")
     if uv is None:
         raise SystemExit("uv is required to verify Camlock packages.")
-    excluded = {"OPENROUTER_API_KEY", "PYTHONHOME", "PYTHONPATH", "MYPYPATH"}
+    excluded = {
+        "OPENROUTER_API_KEY",
+        "AI_GATEWAY_API_KEY",
+        "PYTHONHOME",
+        "PYTHONPATH",
+        "MYPYPATH",
+    }
     env = {key: value for key, value in os.environ.items() if key not in excluded}
     cache = PACKAGE.parent / ".cache"
     cache.mkdir(exist_ok=True)

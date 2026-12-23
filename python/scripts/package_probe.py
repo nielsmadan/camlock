@@ -23,6 +23,7 @@ import httpx
 
 import camlock
 from camlock import (
+    AccountCreditsStatus,
     BatchCounts,
     BatchJob,
     BatchRequest,
@@ -37,6 +38,7 @@ from camlock import (
     Decision,
     Embeddings,
     ErrorCode,
+    KeyLimitStatus,
     KeyringStore,
     KeyStatus,
     KeyStore,
@@ -54,9 +56,12 @@ from camlock import (
 )
 
 ENV_KEY = "synthetic-environment-key"
+VERCEL_ENV_KEY = "synthetic-vercel-environment-key"
 APP_KEY = "synthetic-dedicated-key"
 KEY_URL = "https://openrouter.ai/api/v1/key"
 CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
+VERCEL_CREDITS_URL = "https://ai-gateway.vercel.sh/v1/credits"
+VERCEL_CHAT_URL = "https://ai-gateway.vercel.sh/v1/chat/completions"
 DECISIONS_URL = "https://openrouter.ai/api/alpha/decisions"
 EMBEDDINGS_URL = "https://openrouter.ai/api/v1/embeddings"
 RERANK_URL = "https://openrouter.ai/api/v1/rerank"
@@ -376,7 +381,60 @@ def check_key_status() -> None:
     settings = Settings(Provider.OPENROUTER, CredentialSource.ENVIRONMENT)
     with httpx.Client(transport=httpx.MockTransport(send)) as transport:
         status = assert_type(Client(http_client=transport).key_status(settings), KeyStatus)
-    assert status == KeyStatus(Provider.OPENROUTER, 5.0, 3.82, "daily", 145.5, None)
+    assert isinstance(status, KeyLimitStatus)
+    assert status == KeyLimitStatus(Provider.OPENROUTER, 5.0, 3.82, "daily", 145.5, None)
+
+
+def check_vercel() -> None:
+    requests: list[tuple[str, str]] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        requests.append((request.method, str(request.url)))
+        assert request.headers["Authorization"] == f"Bearer {VERCEL_ENV_KEY}"
+        if request.method == "GET":
+            assert str(request.url) == VERCEL_CREDITS_URL
+            return httpx.Response(200, json={"balance": "12.50", "total_used": "3.25"})
+        assert (request.method, str(request.url)) == ("POST", VERCEL_CHAT_URL)
+        payload = json.loads(request.content)
+        content = (
+            "Vercel summary." if payload["model"] == "openai/gpt-5.6-luna" else json.dumps(LABEL)
+        )
+        return httpx.Response(
+            200,
+            json={
+                "model": payload["model"],
+                "choices": [{"finish_reason": "stop", "message": {"content": content}}],
+            },
+        )
+
+    config = Path("vercel.json")
+    config.write_text(json.dumps(APP_CONFIG), encoding="utf-8")
+    client_factory = partial(httpx.Client, transport=httpx.MockTransport(send))
+    with patch.object(httpx, "Client", side_effect=client_factory):
+        output = run_example(config, "configure", stdin="vercel\nyes\n")
+        assert "Use AI_GATEWAY_API_KEY and test the connection?" in output
+        assert "Vercel AI Gateway accepted the API key. Connection configured." in output
+        vercel_settings = Settings(Provider.VERCEL, CredentialSource.ENVIRONMENT)
+        assert json.loads(config.read_text(encoding="utf-8")) == {
+            **APP_CONFIG,
+            "ai_connection": vercel_settings.to_mapping(),
+        }
+        assert run_example(config, "status").splitlines() == [
+            "Provider vercel",
+            "Credential source environment",
+            "API key available.",
+        ]
+        assert run_example(config, "test").strip() == "Vercel AI Gateway accepted the API key."
+        assert run_example(config, "complete", "summary").strip() == "Vercel summary."
+        assert json.loads(run_example(config, "complete", "label")) == LABEL
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        status = assert_type(Client(http_client=transport).key_status(vercel_settings), KeyStatus)
+    assert isinstance(status, AccountCreditsStatus)
+    assert status == AccountCreditsStatus(Provider.VERCEL, 12.5, 3.25)
+    assert requests == [("GET", VERCEL_CREDITS_URL)] * 2 + [("POST", VERCEL_CHAT_URL)] * 2 + [
+        ("GET", VERCEL_CREDITS_URL)
+    ]
 
 
 def check_catalog() -> None:
@@ -644,12 +702,17 @@ def check_windows_credential_slot() -> None:
 
     app_id = "windows-synthetic-app"
     target = f"camlock:{sha256(app_id.encode()).hexdigest()}"
+    vercel_target = f"{target}:vercel"
     alias = f"openrouter@{target}"
-    vault = {target: "synthetic-primary", alias: "synthetic-stale"}
+    vault: dict[str, tuple[str, str]] = {
+        target: ("openrouter", "synthetic-primary"),
+        alias: ("openrouter", "synthetic-stale"),
+    }
     reads: list[str] = []
     writes: list[str] = []
     authorizations: list[str] = []
     failed_candidate = "synthetic-failed-rotation"
+    vercel_key = "synthetic-vercel-key"
     broken = False
 
     def read(*, Type: int, TargetName: str) -> dict[str, str | bytes]:
@@ -657,18 +720,21 @@ def check_windows_credential_slot() -> None:
         reads.append(TargetName)
         if TargetName not in vault:
             raise MissingCredential
-        return {"UserName": "openrouter", "CredentialBlob": vault[TargetName].encode("utf-16")}
+        username, secret = vault[TargetName]
+        return {"UserName": username, "CredentialBlob": secret.encode("utf-16")}
 
     def write(credential: dict[str, Any], flags: int) -> None:
-        assert credential["Type"] == 1 and credential["UserName"] == "openrouter" and flags == 0
+        assert credential["Type"] == 1 and flags == 0
         writes.append(credential["TargetName"])
         if broken:
             raise OSError("Synthetic write failure")
-        vault[credential["TargetName"]] = credential["CredentialBlob"]
+        vault[credential["TargetName"]] = (credential["UserName"], credential["CredentialBlob"])
 
     def verify(request: httpx.Request) -> httpx.Response:
-        assert (request.method, str(request.url)) == ("GET", KEY_URL)
         authorizations.append(request.headers["Authorization"])
+        if str(request.url) == VERCEL_CREDITS_URL:
+            return httpx.Response(200, json={"balance": "1.0"})
+        assert (request.method, str(request.url)) == ("GET", KEY_URL)
         return httpx.Response(200, json={"data": {"is_management_key": False}})
 
     windows = import_module("keyring.backends.Windows")
@@ -684,10 +750,18 @@ def check_windows_credential_slot() -> None:
     ):
         store = KeyringStore(app_id)
         settings = Settings(Provider.OPENROUTER, CredentialSource.APP_KEY)
+        vercel_settings = Settings(Provider.VERCEL, CredentialSource.APP_KEY)
         client = Client(key_store=store, http_client=transport)
         assert store.get_key(Provider.OPENROUTER) == "synthetic-primary"
         assert client.configure(settings, api_key=APP_KEY) == settings
-        assert vault == {target: APP_KEY, alias: "synthetic-stale"}
+        assert client.configure(vercel_settings, api_key=vercel_key) == vercel_settings
+        assert store.get_key(Provider.OPENROUTER) == APP_KEY
+        assert store.get_key(Provider.VERCEL) == vercel_key
+        assert vault == {
+            target: ("openrouter", APP_KEY),
+            vercel_target: ("vercel", vercel_key),
+            alias: ("openrouter", "synthetic-stale"),
+        }
         broken = True
         try:
             client.configure(settings, api_key=failed_candidate)
@@ -705,9 +779,13 @@ def check_windows_credential_slot() -> None:
         else:
             raise AssertionError("Expected the selected credential to be missing.")
 
-    assert writes == [target, target]
-    assert reads == [target] * 4
-    assert authorizations == [f"Bearer {APP_KEY}", f"Bearer {failed_candidate}"]
+    assert writes == [target, vercel_target, target]
+    assert reads == [target, target, vercel_target, target, target, target]
+    assert authorizations == [
+        f"Bearer {APP_KEY}",
+        f"Bearer {vercel_key}",
+        f"Bearer {failed_candidate}",
+    ]
 
 
 @contextmanager
@@ -738,7 +816,9 @@ def main() -> None:
     with_keyring = name == "from-sdist"
     check_install(with_keyring=with_keyring)
     with (
-        patch.dict(os.environ, {"OPENROUTER_API_KEY": ENV_KEY}),
+        patch.dict(
+            os.environ, {"OPENROUTER_API_KEY": ENV_KEY, "AI_GATEWAY_API_KEY": VERCEL_ENV_KEY}
+        ),
         fake_keyring() if with_keyring else nullcontext(),
     ):
         check_decision()
@@ -749,6 +829,7 @@ def main() -> None:
         check_key_status()
         check_catalog()
         check_example()
+        check_vercel()
         check_schema_worker()
         check_batch()
         if with_keyring:

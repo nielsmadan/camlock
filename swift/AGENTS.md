@@ -3,7 +3,7 @@
 Camlock for Swift is a macOS 13+ library with no dependencies. Keep public values
 immutable and `Sendable`, never include keys, prompts or raw provider responses in error
 messages, and keep tests on synthetic transports and in-memory or injected key stores.
-Never read or write the real Keychain or call OpenRouter from tests.
+Never read or write the real Keychain or call live providers from tests.
 
 Public names are `ModelTask` and `ConnectionSettings`. Behavior matches `../python` and
 `../spec`; the tests read the shared fixtures from `../spec/fixtures`, and

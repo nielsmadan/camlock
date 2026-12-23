@@ -13,63 +13,81 @@ import {
   type Decision,
   type Embeddings,
   type FetchLike,
-  type JSONObject,
   type KeyStatus,
   type Message,
   type ModelInfo,
   type ModelPricing,
-  type RankedDocument,
   type Ranking,
   type ReasoningEffort,
-  type Usage,
 } from '../contracts.js';
 import { CamlockError, ErrorCode } from '../errors.js';
-import { ExactDecimal } from './decimal.js';
+import type { FloatParseMode, StrictJsonObject, StrictJsonValue } from './json.js';
 import {
-  decodeBase64,
-  littleEndianFloat32s,
-  parseRetryAfter,
-  requestURL,
-  sendHttp,
-} from './http.js';
-import type { HttpMethod, QueryItems } from './http.js';
+  completionBody,
+  completionFields,
+  completionResult,
+  completionUsage,
+  embeddingVectors,
+  loadSchema,
+  price,
+  rankedDocuments,
+  responseModel,
+  usage,
+} from './openai-compat.js';
 import {
-  decodeUtf8JsonBytes,
-  isStrictJsonArray,
-  isStrictJsonNumber,
-  isStrictJsonObject,
-  parseStrictJsonObject,
-  serializeStrictJson,
-  type FloatParseMode,
-  type StrictJsonNumber,
-  type StrictJsonObject,
-  type StrictJsonValue,
-} from './json.js';
+  arrayValue,
+  CONNECTION_TIMEOUT,
+  dataList,
+  finiteFloat,
+  integerValue,
+  invalidResponse,
+  isPresent,
+  jsonInteger,
+  jsonObject,
+  member,
+  nonblankString,
+  nonnegativeFloat,
+  nonnegativeInt,
+  objectValue,
+  sendProviderRequest,
+  STATUS_ERRORS,
+  stringValue,
+  type BatchItem,
+  type BatchPage,
+  type Json,
+  type ProviderAdapter,
+  type ProviderCall,
+  type ProviderOperation,
+  type ProviderRequest,
+  type ProviderResult,
+} from './provider-http.js';
 import { freezeMap } from './readonly-map.js';
 import { freezeSet } from './readonly-set.js';
 import type { BatchSchemaValidator, PreparedSchema, ValidationLimits } from './schema/index.js';
-import { copyString, isBlank } from './text.js';
+import { copyString } from './text.js';
 
 export const API_URL = 'https://openrouter.ai/api';
-export const CONNECTION_TIMEOUT = 10;
+export { CONNECTION_TIMEOUT };
+export type { BatchItem, BatchPage };
+export type OpenRouterResult = ProviderResult;
+export type OpenRouterRequest = ProviderRequest;
+export type OpenRouterCall = ProviderCall;
 
-type Json = StrictJsonValue | undefined;
-
-const STATUS_ERRORS: ReadonlyMap<number, ErrorCode> = /* @__PURE__ */ new Map<number, ErrorCode>([
-  [400, ErrorCode.INVALID_REQUEST],
-  [401, ErrorCode.KEY_REJECTED],
-  [402, ErrorCode.CREDITS_REQUIRED],
-  [403, ErrorCode.FORBIDDEN],
-  [408, ErrorCode.TIMEOUT],
-  [422, ErrorCode.INVALID_REQUEST],
-  [429, ErrorCode.RATE_LIMITED],
-  [504, ErrorCode.TIMEOUT],
-]);
-
-const KEY_ERRORS: ReadonlySet<ErrorCode> = /* @__PURE__ */ new Set<ErrorCode>([
-  ErrorCode.KEY_REJECTED,
-  ErrorCode.FORBIDDEN,
-  ErrorCode.CREDITS_REQUIRED,
+const SUPPORTED_OPERATIONS: ReadonlySet<ProviderOperation> = /* @__PURE__ */ new Set([
+  'verifyKey',
+  'keyStatus',
+  'modelInfo',
+  'listModels',
+  'complete',
+  'decide',
+  'choose',
+  'embed',
+  'rerank',
+  'submitBatch',
+  'batchStatus',
+  'batchResults',
+  'cancelBatch',
+  'deleteBatch',
 ]);
 
 const PROVIDER_ERROR_ENTRIES: readonly (readonly [string, ErrorCode])[] = [
@@ -153,94 +171,6 @@ const KIND_ROUTES = {
   [RequestKind.RERANK]: { path: 'v1/rerank', modality: 'rerank' },
 } as const;
 
-function objectValue(value: Json): StrictJsonObject | null {
-  return value !== undefined && isStrictJsonObject(value) ? value : null;
-}
-
-function arrayValue(value: Json): readonly StrictJsonValue[] | null {
-  return value !== undefined && isStrictJsonArray(value) ? value : null;
-}
-
-function numberValue(value: Json): StrictJsonNumber | null {
-  return value !== undefined && isStrictJsonNumber(value) ? value : null;
-}
-
-function stringValue(value: Json): string | null {
-  return typeof value === 'string' ? value : null;
-}
-
-function member(object: StrictJsonObject | null, key: string): Json {
-  return object?.entries.get(key);
-}
-
-function isPresent(value: Json): value is StrictJsonValue {
-  return value !== undefined && value !== null;
-}
-
-function isTruthy(value: Json): boolean {
-  if (value === undefined || value === null) return false;
-  if (typeof value === 'boolean') return value;
-  if (typeof value === 'string') return value.length > 0;
-  if (isStrictJsonArray(value)) return value.length > 0;
-  if (isStrictJsonNumber(value)) return value.value !== 0;
-  return value.entries.size > 0;
-}
-
-function integerValue(value: Json): number | null {
-  const number = numberValue(value);
-  return number !== null && number.isInteger && Number.isSafeInteger(number.value)
-    ? number.value
-    : null;
-}
-
-function nonnegativeInt(value: Json): number | null {
-  const number = integerValue(value);
-  return number !== null && number >= 0 ? number : null;
-}
-
-function finiteFloat(value: Json): number | null {
-  const number = numberValue(value);
-  return number !== null && Number.isFinite(number.value) ? number.value : null;
-}
-
-function nonnegativeFloat(value: Json): number | null {
-  const number = finiteFloat(value);
-  return number !== null && number >= 0 ? number : null;
-}
-
-function nonblankString(value: Json): string | null {
-  const text = stringValue(value);
-  return text !== null && !isBlank(text) ? copyString(text) : null;
-}
-
-function jsonObject(entries: Iterable<readonly [string, StrictJsonValue]>): StrictJsonObject {
-  return { kind: 'object', entries: new Map(entries) };
-}
-
-function jsonInteger(value: number): StrictJsonNumber {
-  return { kind: 'number', lexeme: String(value), isInteger: true, value };
-}
-
-function invalidResponse(status: number): CamlockError {
-  return new CamlockError(ErrorCode.INVALID_RESPONSE, { statusCode: status });
-}
-
-function readObject(body: Uint8Array, floatMode: FloatParseMode): StrictJsonObject | null {
-  try {
-    return parseStrictJsonObject(decodeUtf8JsonBytes(body), { floatMode });
-  } catch {
-    return null;
-  }
-}
-
-function encodePayload(payload: StrictJsonObject): string {
-  try {
-    return serializeStrictJson(payload);
-  } catch {
-    throw new CamlockError(ErrorCode.INVALID_REQUEST);
-  }
-}
-
 export function providerError(
   status: number,
   details: Json,
@@ -267,19 +197,6 @@ export function providerError(
   return new CamlockError(code, { statusCode: status, retryAfter });
 }
 
-function failure(
-  status: number,
-  details: Json,
-  retryAfter: number | null,
-  apiKey: string | null,
-): CamlockError {
-  const error = providerError(status, details, retryAfter);
-  if (apiKey === null && KEY_ERRORS.has(error.code)) {
-    return new CamlockError(ErrorCode.PROVIDER_ERROR, { statusCode: status, retryAfter });
-  }
-  return error;
-}
-
 function routing(privacy: Privacy, requireParameters = false): StrictJsonObject | null {
   const entries: [string, StrictJsonValue][] = [];
   if (requireParameters) entries.push(['require_parameters', true]);
@@ -296,124 +213,6 @@ function withRouting(
   const provider = routing(privacy, requireParameters);
   if (provider !== null) entries.push(['provider', provider]);
   return jsonObject(entries);
-}
-
-function responseModel(result: StrictJsonObject, status: number): string {
-  const model = nonblankString(member(result, 'model'));
-  if (model === null) throw invalidResponse(status);
-  return model;
-}
-
-function usage(
-  result: StrictJsonObject,
-  promptField: string,
-  completionField: string | null,
-): Usage | null {
-  const fields = objectValue(member(result, 'usage'));
-  if (fields === null) return null;
-  let completion: number | null = null;
-  let reasoning: number | null = null;
-  if (completionField !== null) {
-    completion = nonnegativeInt(member(fields, completionField));
-    const details = objectValue(member(fields, `${completionField}_details`));
-    reasoning = nonnegativeInt(member(details, 'reasoning_tokens'));
-  }
-  return Object.freeze({
-    promptTokens: nonnegativeInt(member(fields, promptField)),
-    completionTokens: completion,
-    reasoningTokens: reasoning,
-    cost: nonnegativeFloat(member(fields, 'cost')),
-  });
-}
-
-function completionUsage(result: StrictJsonObject): Usage | null {
-  return usage(result, 'prompt_tokens', 'completion_tokens');
-}
-
-function messagePayload(messages: readonly Message[]): StrictJsonValue {
-  return messages.map((message) =>
-    jsonObject([
-      ['role', message.role],
-      ['content', message.content],
-    ]),
-  );
-}
-
-function completionBody(
-  model: string,
-  messages: readonly Message[],
-  schema: PreparedSchema | null,
-  reasoningEffort: ReasoningEffort | null,
-  maxTokens: number | null,
-): [string, StrictJsonValue][] {
-  const body: [string, StrictJsonValue][] = [
-    ['model', model],
-    ['messages', messagePayload(messages)],
-    ['stream', false],
-  ];
-  if (reasoningEffort !== null) body.push(['reasoning', jsonObject([['effort', reasoningEffort]])]);
-  if (maxTokens !== null) body.push(['max_tokens', jsonInteger(maxTokens)]);
-  if (schema !== null) {
-    const format = jsonObject([
-      ['name', 'camlock_response'],
-      ['strict', true],
-      ['schema', schema.wire],
-    ]);
-    body.push([
-      'response_format',
-      jsonObject([
-        ['type', 'json_schema'],
-        ['json_schema', format],
-      ]),
-    ]);
-  }
-  return body;
-}
-
-function checkFinish(choice: StrictJsonObject, status: number): void {
-  const finish = member(choice, 'finish_reason');
-  if (finish === 'error') throw new CamlockError(ErrorCode.PROVIDER_ERROR, { statusCode: status });
-  if (
-    finish === 'content_filter' ||
-    isTruthy(member(objectValue(member(choice, 'message')), 'refusal'))
-  ) {
-    throw new CamlockError(ErrorCode.CONTENT_FILTERED, { statusCode: status });
-  }
-  if (isPresent(finish) && typeof finish !== 'string') throw invalidResponse(status);
-  if (finish !== 'stop') {
-    throw new CamlockError(ErrorCode.INCOMPLETE_RESPONSE, { statusCode: status });
-  }
-}
-
-function completionFields(
-  result: StrictJsonObject,
-  status: number,
-): { readonly model: string; readonly text: string } {
-  const choices = arrayValue(member(result, 'choices'));
-  const objects = choices?.map(objectValue) ?? [];
-  const first = objects[0];
-  if (first === undefined || first === null || objects.some((choice) => choice === null)) {
-    throw invalidResponse(status);
-  }
-  for (const choice of objects) {
-    const error = member(choice, 'error');
-    if (isPresent(error)) throw providerError(status, error);
-  }
-  checkFinish(first, status);
-  const model = responseModel(result, status);
-  const message = objectValue(member(first, 'message'));
-  if (message === null) throw invalidResponse(status);
-  const content = member(message, 'content');
-  if (isPresent(content) && typeof content !== 'string') throw invalidResponse(status);
-  if (
-    typeof content !== 'string' ||
-    isBlank(content) ||
-    isTruthy(member(message, 'tool_calls')) ||
-    isTruthy(member(message, 'function_call'))
-  ) {
-    throw new CamlockError(ErrorCode.INCOMPLETE_RESPONSE, { statusCode: status });
-  }
-  return { model, text: copyString(content) };
 }
 
 function probability(value: Json): number | null {
@@ -479,87 +278,6 @@ function choiceAnswer(
   return { winner: copyString(winner), probabilities: freezeMap(entries) };
 }
 
-function vector(value: Json, status: number): readonly number[] {
-  let numbers: (number | null)[];
-  if (typeof value === 'string') {
-    const raw = decodeBase64(value);
-    if (raw === null || raw.byteLength === 0 || raw.byteLength % 4 !== 0) {
-      throw invalidResponse(status);
-    }
-    numbers = littleEndianFloat32s(raw);
-  } else {
-    numbers = arrayValue(value)?.map(finiteFloat) ?? [];
-  }
-  const values: number[] = [];
-  for (const number of numbers) {
-    if (number === null) throw invalidResponse(status);
-    values.push(number);
-  }
-  if (values.length === 0) throw invalidResponse(status);
-  return Object.freeze(values);
-}
-
-function embeddingVectors(
-  value: Json,
-  count: number,
-  dimensions: number | null,
-  status: number,
-): readonly (readonly number[])[] {
-  const data = arrayValue(value);
-  if (data === null || data.length !== count) throw invalidResponse(status);
-  const indexed = objectValue(data[0])?.entries.has('index') === true;
-  const vectors = new Array<readonly number[]>(count);
-  for (const [position, item] of data.entries()) {
-    const object = objectValue(item);
-    if (object === null || object.entries.has('index') !== indexed) throw invalidResponse(status);
-    const index = indexed ? integerValue(member(object, 'index')) : position;
-    if (index === null || index < 0 || index >= count || vectors[index] !== undefined) {
-      throw invalidResponse(status);
-    }
-    vectors[index] = vector(member(object, 'embedding'), status);
-  }
-  const length = vectors[0]?.length ?? 0;
-  if (
-    vectors.some((entry) => entry.length !== length) ||
-    (dimensions !== null && dimensions !== length)
-  ) {
-    throw invalidResponse(status);
-  }
-  return Object.freeze(vectors);
-}
-
-function rankedDocuments(
-  value: Json,
-  count: number,
-  limit: number,
-  status: number,
-): readonly RankedDocument[] {
-  const results = arrayValue(value);
-  if (results === null || results.length === 0 || results.length > limit) {
-    throw invalidResponse(status);
-  }
-  const seen = new Set<number>();
-  const ranked: RankedDocument[] = [];
-  for (const item of results) {
-    const object = objectValue(item);
-    const index = integerValue(member(object, 'index'));
-    const score = finiteFloat(member(object, 'relevance_score'));
-    if (index === null || index < 0 || index >= count || seen.has(index) || score === null) {
-      throw invalidResponse(status);
-    }
-    seen.add(index);
-    ranked.push(Object.freeze({ index, relevanceScore: score }));
-  }
-  ranked.sort((left, right) =>
-    left.relevanceScore > right.relevanceScore
-      ? -1
-      : left.relevanceScore < right.relevanceScore
-        ? 1
-        : 0,
-  );
-  return Object.freeze(ranked);
-}
-
 function supportsStructuredOutput(entry: StrictJsonObject): boolean {
   return arrayValue(member(entry, 'supported_parameters'))?.includes('structured_outputs') ?? false;
 }
@@ -569,11 +287,6 @@ function endpointPaths(entry: StrictJsonObject): string[] | null {
   return endpoints === null
     ? null
     : endpoints.filter((path): path is string => typeof path === 'string');
-}
-
-function price(value: Json): string | null {
-  const text = stringValue(value);
-  return text === null ? null : ExactDecimal.validatePriceString(text);
 }
 
 function pricing(value: Json): ModelPricing {
@@ -614,12 +327,6 @@ function catalogEntry(
     structuredOutput: structured,
     zdrAvailable,
   });
-}
-
-function dataList(result: OpenRouterResult): readonly StrictJsonValue[] {
-  const data = arrayValue(member(result.object, 'data'));
-  if (data === null) throw invalidResponse(result.status);
-  return data;
 }
 
 function isNonBatchError(result: StrictJsonObject): boolean {
@@ -754,7 +461,7 @@ async function batchResult(
     return batchItemFailure(id, providerError(status, bodyError).code, status);
   }
   try {
-    const { model, text } = completionFields(body, status);
+    const { model, text } = completionFields(body, status, providerError);
     const parsed = validator === null ? null : await validator.validate(text, status, signal);
     const completion: Completion = Object.freeze({
       provider: Provider.OPENROUTER,
@@ -771,53 +478,13 @@ async function batchResult(
   }
 }
 
-function loadSchema(): Promise<typeof import('./schema/index.js')> {
-  return import('./schema/index.js');
-}
-
-export interface OpenRouterResult {
-  readonly object: StrictJsonObject;
-  readonly status: number;
-}
-
-export interface OpenRouterRequest {
-  readonly apiKey: string | null;
-  readonly method: HttpMethod;
-  readonly path: string;
-  readonly timeout: number;
-  readonly signal?: AbortSignalLike | undefined;
-  readonly payload?: StrictJsonObject | undefined;
-  readonly query?: QueryItems | undefined;
-  readonly floatMode?: FloatParseMode | undefined;
-  readonly isEmbeddedError?: ((result: StrictJsonObject) => boolean) | undefined;
-}
-
-export interface OpenRouterCall {
-  readonly apiKey: string;
-  readonly model: string;
-  readonly timeout: number;
-  readonly privacy: Privacy;
-  readonly signal?: AbortSignalLike | undefined;
-}
-
-export interface BatchItem {
-  readonly id: string;
-  readonly messages: readonly Message[];
-  readonly reasoningEffort: ReasoningEffort | null;
-  readonly maxTokens: number | null;
-}
-
-export interface BatchPage {
-  readonly cursor: string | null;
-  readonly limit: number | null;
-}
-
 export interface OpenRouterOptions {
   readonly fetch?: FetchLike | null | undefined;
   readonly limits?: ValidationLimits | undefined;
 }
 
-export class OpenRouter {
+export class OpenRouter implements ProviderAdapter {
+  readonly supportedOperations = SUPPORTED_OPERATIONS;
   readonly #fetch: FetchLike | null;
   readonly limits: ValidationLimits | undefined;
 
@@ -826,53 +493,13 @@ export class OpenRouter {
     this.limits = options.limits;
   }
 
-  async request(spec: OpenRouterRequest): Promise<OpenRouterResult> {
-    const headers: Record<string, string> = {
-      Accept: 'application/json',
-      'Accept-Encoding': 'identity',
-    };
-    if (spec.apiKey !== null) headers['Authorization'] = `Bearer ${spec.apiKey}`;
-    const url = requestURL(API_URL, spec.path, spec.query);
-    let body: string | undefined;
-    if (spec.payload !== undefined) {
-      body = encodePayload(spec.payload);
-      headers['Content-Type'] = 'application/json';
-    }
-    const response = await sendHttp({
-      method: spec.method,
-      url,
-      headers,
-      body,
-      timeout: spec.timeout,
-      signal: spec.signal,
+  request(spec: OpenRouterRequest): Promise<OpenRouterResult> {
+    return sendProviderRequest({
+      baseUrl: API_URL,
       fetch: this.#fetch,
+      errorMapper: providerError,
+      spec,
     });
-    if (spec.signal?.aborted === true) throw spec.signal.reason;
-    const { status } = response;
-    const successful = status >= 200 && status < 300;
-    const result =
-      response.body === null ? null : readObject(response.body, spec.floatMode ?? 'finite');
-    let details: Json = member(result, 'error');
-    if (!isPresent(details)) details = undefined;
-    if (
-      details !== undefined &&
-      successful &&
-      result !== null &&
-      spec.isEmbeddedError !== undefined &&
-      !spec.isEmbeddedError(result)
-    ) {
-      details = undefined;
-    }
-    if (!successful || details !== undefined) {
-      const retryAfter = successful ? null : parseRetryAfter(response.headers);
-      throw failure(status, details, retryAfter, spec.apiKey);
-    }
-    if (result === null) {
-      throw new CamlockError(response.failure ?? ErrorCode.INVALID_RESPONSE, {
-        statusCode: status,
-      });
-    }
-    return { object: result, status };
   }
 
   async #regularKeyData(
@@ -906,6 +533,7 @@ export class OpenRouter {
     const rawLimit = member(data, 'limit');
     const remaining = rawLimit === null ? null : finiteFloat(member(data, 'limit_remaining'));
     return Object.freeze({
+      kind: 'key_limit',
       provider: Provider.OPENROUTER,
       limit: nonnegativeFloat(rawLimit),
       remaining: remaining === null ? null : Math.max(remaining, 0),
@@ -1033,19 +661,15 @@ export class OpenRouter {
       payload,
       signal: call.signal,
     });
-    const { model, text } = completionFields(result.object, result.status);
-    let parsed: JSONObject | null = null;
-    if (schema !== null) {
-      const { validateStructuredOutput } = await loadSchema();
-      parsed = validateStructuredOutput(text, schema, result.status, call.signal, this.limits);
-    }
-    return Object.freeze({
-      provider: Provider.OPENROUTER,
-      model,
-      text,
-      parsed,
-      usage: completionUsage(result.object),
-    });
+    return completionResult(
+      Provider.OPENROUTER,
+      result.object,
+      schema,
+      result.status,
+      providerError,
+      call.signal,
+      this.limits,
+    );
   }
 
   async #decisionRequest(
@@ -1213,6 +837,10 @@ export class OpenRouter {
         retryAfter: error.retryAfter,
       });
     }
+  }
+
+  validateBatchPrivacy(privacy: Privacy): void {
+    validateBatchPrivacy(privacy);
   }
 
   async submitBatch(

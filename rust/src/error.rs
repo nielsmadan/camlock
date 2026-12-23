@@ -77,24 +77,26 @@ impl ErrorCode {
             Self::InvalidRequest => "Camlock received an invalid request.",
             Self::InvalidSchema => "Supply a valid object JSON Schema.",
             Self::ValidationUnavailable => "Camlock could not run structured output validation.",
-            Self::MissingKey => "Set OPENROUTER_API_KEY or configure a dedicated app key.",
-            Self::MalformedKey => {
-                "Replace the selected key with a regular OpenRouter API key without whitespace."
+            Self::MissingKey => {
+                "Set the selected provider's API key variable or configure a dedicated app key."
             }
-            Self::KeyRejected => "OpenRouter rejected the selected API key.",
+            Self::MalformedKey => {
+                "Replace the selected key with a regular provider API key without whitespace."
+            }
+            Self::KeyRejected => "The provider rejected the selected API key.",
             Self::ManagementKey => "Use a regular OpenRouter API key for this operation.",
             Self::StoreUnavailable => "Camlock could not access the app credential store.",
-            Self::CreditsRequired => "OpenRouter requires available credits for this request.",
-            Self::RateLimited => "OpenRouter rate limited the request.",
-            Self::Forbidden => "OpenRouter denied permission for this request.",
-            Self::NetworkError => "Camlock could not reach OpenRouter.",
-            Self::Timeout => "The OpenRouter request or structured output validation timed out.",
-            Self::ProviderError => "OpenRouter could not complete the request.",
+            Self::CreditsRequired => "The provider requires available credits for this request.",
+            Self::RateLimited => "The provider rate limited the request.",
+            Self::Forbidden => "The provider denied permission for this request.",
+            Self::NetworkError => "Camlock could not reach the provider.",
+            Self::Timeout => "The provider request or structured output validation timed out.",
+            Self::ProviderError => "The provider could not complete the request.",
             Self::PrivacyUnavailable => {
                 "No provider endpoint for this model meets the required privacy settings."
             }
-            Self::InvalidResponse => "OpenRouter returned an invalid response.",
-            Self::IncompleteResponse => "OpenRouter returned an incomplete completion.",
+            Self::InvalidResponse => "The provider returned an invalid response.",
+            Self::IncompleteResponse => "The provider returned an incomplete completion.",
             Self::ContentFiltered => "The provider filtered the response.",
             Self::InvalidStructuredOutput => "The completion did not match the JSON Schema.",
             Self::BatchNotFound => "The batch job was not found.",

@@ -3,6 +3,7 @@ import os
 
 public enum Provider: String, Sendable, Hashable, CaseIterable, Codable {
     case openrouter
+    case vercel
 }
 
 public enum CredentialSource: String, Sendable, Hashable, CaseIterable, Codable {
@@ -94,6 +95,13 @@ private let providerCatalog = [
         envVar: "OPENROUTER_API_KEY",
         instructions: "Create a regular API key on your OpenRouter API Keys page.",
     ),
+    ProviderInfo(
+        provider: .vercel,
+        label: "Vercel AI Gateway",
+        apiKeyURL: "https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai%2Fapi-keys",
+        envVar: "AI_GATEWAY_API_KEY",
+        instructions: "Create an API key on your Vercel AI Gateway API Keys page.",
+    ),
 ]
 
 public func providers() -> [ProviderInfo] {
@@ -108,9 +116,9 @@ public enum ModelLevel: String, Sendable, Hashable, CaseIterable {
 
 func defaultModel(for provider: Provider, level: ModelLevel) -> String {
     switch (provider, level) {
-    case (.openrouter, .small): "openai/gpt-5.6-luna"
-    case (.openrouter, .standard): "openai/gpt-5.6-terra"
-    case (.openrouter, .large): "openai/gpt-5.6-sol"
+    case (.openrouter, .small), (.vercel, .small): "openai/gpt-5.6-luna"
+    case (.openrouter, .standard), (.vercel, .standard): "openai/gpt-5.6-terra"
+    case (.openrouter, .large), (.vercel, .large): "openai/gpt-5.6-sol"
     }
 }
 
@@ -487,7 +495,7 @@ public struct ConnectionStatus: Sendable, Hashable {
     }
 }
 
-public struct KeyStatus: Sendable, Hashable {
+public struct KeyLimitStatus: Sendable, Hashable {
     public let provider: Provider
     public let limit: Double?
     public let remaining: Double?
@@ -504,6 +512,30 @@ public struct KeyStatus: Sendable, Hashable {
         self.limitReset = limitReset
         self.usage = usage
         self.expiresAt = expiresAt
+    }
+}
+
+public struct AccountCreditsStatus: Sendable, Hashable {
+    public let provider: Provider
+    public let balance: Double?
+    public let totalUsed: Double?
+
+    public init(provider: Provider, balance: Double?, totalUsed: Double?) {
+        self.provider = provider
+        self.balance = balance
+        self.totalUsed = totalUsed
+    }
+}
+
+public enum KeyStatus: Sendable, Hashable {
+    case keyLimit(KeyLimitStatus)
+    case accountCredits(AccountCreditsStatus)
+
+    public var provider: Provider {
+        switch self {
+        case let .keyLimit(status): status.provider
+        case let .accountCredits(status): status.provider
+        }
     }
 }
 

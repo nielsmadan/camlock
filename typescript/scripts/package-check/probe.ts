@@ -17,6 +17,7 @@ import {
 import { CamlockError as SubpathError } from 'camlock/errors';
 
 const KEY = 'synthetic-key';
+const VERCEL_KEY = 'synthetic-vercel-key';
 const ENTRY = {
   id: 'example/embedding-model',
   name: 'Example: Embedding Model',
@@ -24,6 +25,13 @@ const ENTRY = {
   pricing: { prompt: '0.00000002', completion: '0' },
   supported_parameters: [],
   endpoints: ['/api/v1/embeddings'],
+};
+const VERCEL_ENTRY = {
+  id: 'example/vercel-embed-model',
+  name: 'Example: Vercel Embed Model',
+  type: 'embedding',
+  context_window: 8192,
+  pricing: { input: '0.00000002', output: '0' },
 };
 const LABEL = '{"label":{"category":"billing","reason":"Duplicate"}}';
 
@@ -63,16 +71,66 @@ function record(value: unknown): Record<string, unknown> {
 function syntheticFetch(steps: string[]): FetchLike {
   return (url, init) => {
     const method = init?.method ?? 'GET';
-    const [path = '', search] = url.replace('https://openrouter.ai', '').split('?');
+    const isVercel = url.startsWith('https://ai-gateway.vercel.sh');
+    const [path = '', search] = url
+      .replace(isVercel ? 'https://ai-gateway.vercel.sh' : 'https://openrouter.ai', '')
+      .split('?');
     const query = search === undefined ? '' : `?${search}`;
-    steps.push(`${method} ${path}${query}`);
-    const catalog = /^\/api\/v1\/(?:models|model\/|endpoints\/zdr)/.test(path);
+    steps.push(`${isVercel ? 'vercel:' : ''}${method} ${path}${query}`);
+    const catalog = isVercel
+      ? path === '/v1/models'
+      : /^\/api\/v1\/(?:models|model\/|endpoints\/zdr)/.test(path);
+    const expectedKey = isVercel ? VERCEL_KEY : KEY;
     expect(
-      catalog || init?.headers['Authorization'] === `Bearer ${KEY}`,
+      catalog || init?.headers['Authorization'] === `Bearer ${expectedKey}`,
       `authorization for ${path}`,
     );
     const body = record(init?.body === undefined ? undefined : JSON.parse(init.body));
     const route = `${method} ${path}`;
+    if (isVercel) {
+      switch (route) {
+        case 'GET /v1/credits':
+          return Promise.resolve(reply({ balance: '12.50', total_used: '3.25' }));
+        case 'GET /v1/models':
+          return Promise.resolve(reply({ data: [VERCEL_ENTRY] }));
+        case 'POST /v1/chat/completions': {
+          expect(body['provider'] === undefined, 'vercel omits OpenRouter provider routing');
+          const structured = record(body['response_format'])['json_schema'] !== undefined;
+          return Promise.resolve(
+            reply({
+              model: body['model'],
+              choices: [
+                { finish_reason: 'stop', message: { content: structured ? LABEL : 'Synthetic.' } },
+              ],
+              usage: { prompt_tokens: 3, completion_tokens: 2, cost: 0.0001 },
+            }),
+          );
+        }
+        case 'POST /v1/embeddings':
+          return Promise.resolve(
+            reply({
+              model: 'example/serving-vercel-embed',
+              data: [
+                { index: 0, embedding: 'AACAPgAAAD8=' },
+                { index: 1, embedding: 'AACAPwAAAEA=' },
+              ],
+              usage: { prompt_tokens: 6, total_tokens: 6 },
+            }),
+          );
+        case 'POST /v1/rerank':
+          expect(body['return_documents'] === false, 'vercel rerank return_documents');
+          return Promise.resolve(
+            reply({
+              results: [
+                { index: 0, relevance_score: 0.25 },
+                { index: 1, relevance_score: 0.75 },
+              ],
+            }),
+          );
+        default:
+          throw new Error(`unexpected vercel request ${route}`);
+      }
+    }
     switch (route) {
       case 'GET /api/v1/key':
         return Promise.resolve(
@@ -211,9 +269,15 @@ export async function runProcesslessProbe(): Promise<void> {
 
 export async function runProbe(): Promise<number> {
   expect(CamlockError === SubpathError, 'camlock and camlock/errors share CamlockError');
-  expect(providers()[0]?.provider === Provider.OPENROUTER, 'providers');
+  expect(
+    providers()
+      .map((info) => info.provider)
+      .join(',') === `${Provider.OPENROUTER},${Provider.VERCEL}`,
+    'providers',
+  );
 
   const settings = new Settings(Provider.OPENROUTER, CredentialSource.ENVIRONMENT);
+  const vercelSettings = new Settings(Provider.VERCEL, CredentialSource.ENVIRONMENT);
   const round = Settings.fromMapping(settings.toMapping());
   expect(round.credentialSource === 'environment', 'settings mapping');
   await expectCode(
@@ -232,14 +296,24 @@ export async function runProbe(): Promise<number> {
     new Task('summary', 'small'),
     new Task('labels', 'standard'),
     new Task('review', { openrouter: 'example/decision-model' }),
-    new Task('embed', { openrouter: 'example/embedding-model' }, Privacy.STANDARD),
-    new Task('rank', { openrouter: 'example/rerank-model' }),
+    new Task(
+      'embed',
+      {
+        openrouter: 'example/embedding-model',
+        vercel: 'example/vercel-embed-model',
+      },
+      Privacy.STANDARD,
+    ),
+    new Task('rank', {
+      openrouter: 'example/rerank-model',
+      vercel: 'example/vercel-rerank-model',
+    }),
     new Task('batch', { openrouter: 'example/batch-model' }),
   ];
   const steps: string[] = [];
   const client = new Client(tasks, {
     keyStore,
-    environment: { OPENROUTER_API_KEY: KEY },
+    environment: { OPENROUTER_API_KEY: KEY, AI_GATEWAY_API_KEY: VERCEL_KEY },
     fetch: syntheticFetch(steps),
   });
   expect(client.canSaveKeys, 'canSaveKeys');
@@ -252,7 +326,8 @@ export async function runProbe(): Promise<number> {
   );
 
   await client.testConnection(settings);
-  expect((await client.keyStatus(settings)).remaining === 9, 'keyStatus');
+  const keyStatus = await client.keyStatus(settings);
+  expect(keyStatus.kind === 'key_limit' && keyStatus.remaining === 9, 'keyStatus');
   const appSettings = new Settings(Provider.OPENROUTER, CredentialSource.APP_KEY);
   await client.configure(appSettings, { apiKey: KEY });
   expect(stored.get(Provider.OPENROUTER) === KEY, 'configure stores the key');
@@ -324,6 +399,67 @@ export async function runProbe(): Promise<number> {
   expect((await client.cancelBatch(settings, job.id)).status === 'cancelling', 'cancelBatch');
   await client.deleteBatch(settings, job.id);
 
-  expect(steps.length === 18, `request count ${String(steps.length)}`);
+  expect((await client.status(vercelSettings)).keyAvailable, 'vercel status');
+  await client.testConnection(vercelSettings);
+  const vercelStatus = await client.keyStatus(vercelSettings);
+  expect(
+    vercelStatus.kind === 'account_credits' &&
+      vercelStatus.balance === 12.5 &&
+      vercelStatus.totalUsed === 3.25,
+    'vercel keyStatus',
+  );
+  const vercelApp = new Settings(Provider.VERCEL, CredentialSource.APP_KEY);
+  await client.configure(vercelApp, { apiKey: VERCEL_KEY });
+  expect(stored.get(Provider.VERCEL) === VERCEL_KEY, 'configure stores vercel key');
+  const vercelSummary = await client.complete(vercelSettings, 'summary', messages);
+  expect(
+    vercelSummary.provider === Provider.VERCEL && vercelSummary.text === 'Synthetic.',
+    'vercel complete',
+  );
+  const vercelStructured = await client.complete(vercelSettings, 'labels', messages, {
+    schema: LABEL_SCHEMA,
+  });
+  expect(
+    record(record(vercelStructured.parsed)['label'])['category'] === 'billing',
+    'vercel structured',
+  );
+  const vercelEmbeddings = await client.embed(vercelSettings, 'embed', ['a', 'b'], {
+    dimensions: 2,
+  });
+  expect(
+    vercelEmbeddings.provider === Provider.VERCEL && vercelEmbeddings.dimensions === 2,
+    'vercel embed',
+  );
+  const vercelRanking = await client.rerank(vercelSettings, 'rank', {
+    query: 'q',
+    documents: ['a', 'b'],
+  });
+  expect(
+    vercelRanking.provider === Provider.VERCEL &&
+      vercelRanking.model === 'example/vercel-rerank-model',
+    'vercel rerank model fallback',
+  );
+  const vercelInfo = await client.modelInfo(Provider.VERCEL, 'embed');
+  expect(
+    vercelInfo.provider === Provider.VERCEL &&
+      vercelInfo.requestKinds.has(RequestKind.EMBEDDING) &&
+      !vercelInfo.zdrAvailable,
+    'vercel modelInfo',
+  );
+  const vercelModels = await client.listModels(Provider.VERCEL, RequestKind.EMBEDDING);
+  expect(
+    vercelModels.length === 1 && vercelModels[0]?.provider === Provider.VERCEL,
+    'vercel listModels',
+  );
+  const vercelZdr = await client.listModels(Provider.VERCEL, RequestKind.EMBEDDING, {
+    privacy: Privacy.ZDR,
+  });
+  expect(vercelZdr.length === 0, 'vercel listModels zdr empty');
+  await expectCode(
+    () => client.decide(vercelSettings, 'review', { state: 's', questions: { q: 'Is it?' } }),
+    ErrorCode.INVALID_REQUEST,
+  );
+
+  expect(steps.length === 27, `request count ${String(steps.length)}`);
   return steps.length;
 }

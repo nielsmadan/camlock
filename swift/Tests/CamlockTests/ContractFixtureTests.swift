@@ -125,9 +125,11 @@ struct ContractFixtureTests {
         expectCamlockError(.invalidTask) { try ModelTask(name: "task", model: .models([:])) }
         for model in ["", "  ", "\u{2028}", "small", "standard", "large"] {
             expectCamlockError(.invalidTask) { try ModelTask(name: "task", model: .models([.openrouter: model])) }
+            expectCamlockError(.invalidTask) { try ModelTask(name: "task", model: .models([.vercel: model])) }
         }
         let pinned = try ModelTask(name: "task", model: .models([.openrouter: "Small"]), privacy: .zdr)
         #expect(try pinned.resolveModel(for: .openrouter) == "Small")
+        expectCamlockError(.invalidTask) { try pinned.resolveModel(for: .vercel) }
         #expect(pinned.privacy == .zdr)
         let composed = try ModelTask(name: "caf\u{E9}", model: .level(.large))
         let decomposed = try ModelTask(name: "cafe\u{301}", model: .level(.large))
@@ -197,7 +199,11 @@ struct ContractFixtureTests {
             #expect(error.errorDescription == error.message)
             #expect(!error.message.contains("sk-or"))
         }
-        #expect(CamlockError(.missingKey).message == "Set OPENROUTER_API_KEY or configure a dedicated app key.")
+        #expect(
+            CamlockError(.missingKey).message
+                == "Set the selected provider's API key variable or configure a dedicated app key.",
+        )
+        #expect(CamlockError(.managementKey).message == "Use a regular OpenRouter API key for this operation.")
         #expect(CamlockError(.invalidTask).message == """
         Use a registered task with a unique nonblank name and a model policy this request supports.
         """)
@@ -205,8 +211,11 @@ struct ContractFixtureTests {
 
     @Test func providerCatalog() {
         let info = providers()
-        #expect(info.map(\.provider) == [.openrouter])
-        #expect(info.first?.envVar == "OPENROUTER_API_KEY")
-        #expect(info.first?.apiKeyURL == "https://openrouter.ai/settings/keys")
+        #expect(info.map(\.provider) == [.openrouter, .vercel])
+        #expect(info.map(\.envVar) == ["OPENROUTER_API_KEY", "AI_GATEWAY_API_KEY"])
+        #expect(info.map(\.apiKeyURL) == [
+            "https://openrouter.ai/settings/keys",
+            "https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai%2Fapi-keys",
+        ])
     }
 }

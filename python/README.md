@@ -1,10 +1,22 @@
 # Camlock for Python
 
-Camlock is a typed Python 3.11+ library for applications that use OpenRouter.
+Camlock is a typed Python 3.11+ library for applications with named model tasks and explicit
+model-provider connections (OpenRouter and Vercel AI Gateway).
 
 ```sh
 python -m pip install camlock
 ```
+
+## Providers
+
+| Provider | `Provider` enum | Env var | API keys page | `key_status` variant | Supported operations |
+| --- | --- | --- | --- | --- | --- |
+| OpenRouter | `Provider.OPENROUTER` (`"openrouter"`) | `OPENROUTER_API_KEY` | `https://openrouter.ai/settings/keys` | `KeyLimitStatus` | `test_connection`, `key_status`, `complete`, `decide`, `choose`, `embed`, `rerank`, `submit_batch`, `batch_status`, `batch_results`, `cancel_batch`, `delete_batch`, `model_info`, `list_models` |
+| Vercel AI Gateway | `Provider.VERCEL` (`"vercel"`) | `AI_GATEWAY_API_KEY` | `https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai%2Fapi-keys` | `AccountCreditsStatus` | `test_connection`, `key_status`, `complete`, `embed`, `rerank`, `model_info`, `list_models` |
+
+Calling `decide`, `choose`, or any batch method (`submit_batch`, `batch_status`,
+`batch_results`, `cancel_batch`, `delete_batch`) with `Provider.VERCEL` raises
+`CamlockError` with code `invalid_request`.
 
 ## Choose a connection
 
@@ -61,10 +73,11 @@ if selected is not None:
     save_app_config({**app_config, "ai_connection": selected.to_mapping()})
 ```
 
-Saving `environment` opts into the current `OPENROUTER_API_KEY`. Camlock reads
-its current value for each operation. The interactive helper shows where to
-get a regular key and asks for confirmation before sending an environment
-key. A canceled setup returns `None`.
+`provider` is `"openrouter"` or `"vercel"`. Saving `environment` opts into the provider's
+environment variable (`OPENROUTER_API_KEY` for OpenRouter, `AI_GATEWAY_API_KEY` for Vercel AI
+Gateway). Camlock reads its current value for each operation. The interactive helper shows
+where to get a key and asks for confirmation before sending an environment key. A canceled
+setup returns `None`.
 
 For a dedicated key, install `python -m pip install 'camlock[keyring]'` and
 pass `key_store=KeyringStore("your-app-id")` to `Client`. The adapter supports
@@ -82,10 +95,10 @@ Windows credential lookup depend on the keyring 25.7 backend interface.
 
 ## Run a named task
 
-With the environment selection above and `OPENROUTER_API_KEY` set in the host
-process, this example checks available credentials and sends one synthetic
-prompt using the `settings` loaded above. `status()` is local.
-`test_connection()` checks key acceptance at OpenRouter without running
+With the environment selection above and `OPENROUTER_API_KEY` (or `AI_GATEWAY_API_KEY` for
+`vercel`) set in the host process, this example checks available credentials and sends one
+synthetic prompt using the `settings` loaded above. `status()` is local.
+`test_connection()` checks key acceptance with the selected provider without running
 a completion.
 
 ```python
@@ -101,10 +114,10 @@ if settings is not None and client.status(settings).key_available:
 ```
 
 Tasks can use a model [size](https://github.com/nielsmadan/camlock/blob/main/spec/README.md#model-selection) or a concrete ID
-such as `Task("label", {Provider.OPENROUTER: "openai/gpt-5.6-terra"})`.
+such as `Task("label", {Provider.OPENROUTER: "openai/gpt-5.6-terra", Provider.VERCEL: "openai/gpt-5.6-terra"})`.
 Sizes are for `complete()` and `submit_batch()` only; `decide()`, `choose()`, `embed()`
 and `rerank()` need a concrete ID and raise `invalid_task` for a size.
-`Completion.model` is the model ID returned by OpenRouter. For structured output,
+`Completion.model` is the model ID returned by the provider. For structured output,
 pass an object JSON Schema to `complete(..., schema=schema)` and read the
 validated object from `Completion.parsed`. With the default OpenAI model family,
 list every property in `required` and set `additionalProperties` to `false`
@@ -121,7 +134,7 @@ not a positive integer, raises `invalid_request` before Camlock sends the
 request.
 
 `Completion.usage` holds the prompt, completion, and reasoning token counts and
-the cost in US dollars as reported by OpenRouter. Each field is `None` when the
+the cost in US dollars as reported by the provider. Each field is `None` when the
 response omits it or reports an invalid value, and `usage` is `None` when the
 response has no usage object.
 
@@ -132,16 +145,17 @@ For example, `missing_key` calls for checking the selected source,
 `malformed_key` calls for correcting its value, and `key_rejected` calls for
 rotating the key. `store_unavailable` indicates a credential store that the app
 cannot access. Exception messages omit keys, prompts, and raw provider responses.
-Completion prompts and schemas are sent to OpenRouter and the serving provider.
+Completion prompts and schemas are sent to the configured provider and the serving model provider.
 
 `camlock.REJECTS_DUPLICATE_JSON_KEYS` is `True` in builds that reject duplicate
 object keys at any depth in both the provider response envelope and the model's
 structured JSON output. Applications can check this flag before making requests.
 
-## Run batch completions
+## Run batch completions (OpenRouter)
 
-`submit_batch` sends many completion requests as one asynchronous batch job,
-at OpenRouter's batch pricing. Each `BatchRequest` has a unique `id` and its
+Batch operations are supported on OpenRouter only; calling them with `Provider.VERCEL`
+raises `invalid_request`. `submit_batch` sends many completion requests as one asynchronous
+batch job at OpenRouter's batch pricing. Each `BatchRequest` has a unique `id` and its
 own messages; `reasoning_effort` and `max_output_tokens` can be set per item
 or once for the whole call, with the item value winning. Tasks may use a model
 size or a pinned model ID. `schema` sends the same JSON Schema
@@ -216,29 +230,41 @@ provider.
 
 ## Check the key's budget
 
-`client.key_status(settings)` uses the selected key and returns a `KeyStatus`
-with its limit, the budget remaining under that limit, and total usage in US dollars, plus the
-limit's reset interval and the key's expiry when reported.
+`client.key_status(settings)` uses the selected key and returns a `KeyStatus` tagged union:
+`KeyLimitStatus | AccountCreditsStatus`.
+
+- `KeyLimitStatus` (`kind == "key_limit"`, returned for OpenRouter): reports the key's `limit`,
+  `remaining` budget under that limit, `usage` in US dollars, plus `limit_reset` and `expires_at`
+  when reported. `limit` and `remaining` are `None` for an unlimited key, and `remaining` is
+  `0.0` for an overspent one. `remaining` is what is left under the key's own limit, not an
+  account balance, and `limit_reset` is the provider's opaque label. Checking OpenRouter's account
+  credit balance requires a management key, which Camlock rejects.
+- `AccountCreditsStatus` (`kind == "account_credits"`, returned for Vercel AI Gateway): reports
+  the account credit `balance` (negative values clamp to `0.0`) and `total_used` in US dollars
+  (negative values are reported as `None`).
 
 ```python
-if settings is not None:
-    budget = client.key_status(settings)
-    print(budget.remaining)
-```
+from camlock import AccountCreditsStatus, KeyLimitStatus
 
-`limit` and `remaining` are `None` for an unlimited key, and `remaining` is
-`0.0` for an overspent one. `remaining` is what is left under the key's own limit, not an
-account balance, and `limit_reset` is the provider's opaque label. Checking the account
-credit balance requires a management key, which Camlock rejects.
+if settings is not None:
+    status = client.key_status(settings)
+    if isinstance(status, KeyLimitStatus):
+        print("remaining:", status.remaining)
+    elif isinstance(status, AccountCreditsStatus):
+        print("balance:", status.balance)
+```
 
 ## Keep sensitive tasks private
 
 Set `privacy=Privacy.ZDR` on a task to route only to zero-data-retention
-endpoints. OpenRouter also treats Safety Retention endpoints, which may retain
+endpoints (`provider.zdr: true` on OpenRouter; `providerOptions.gateway.zeroDataRetention: true`
+on Vercel AI Gateway). OpenRouter also treats Safety Retention endpoints, which may retain
 prompts and responses to prevent abuse but never for training, as eligible
 unless your account's privacy settings are "ZDR only". `Privacy.NO_TRAINING`
-excludes providers that may store data, and the default `Privacy.STANDARD` uses the account's routing
-settings. Task privacy adds to any privacy settings on your account.
+excludes providers that may store data (`provider.data_collection: "deny"` on OpenRouter;
+`providerOptions.gateway.disallowPromptTraining: true` on Vercel AI Gateway), and the default
+`Privacy.STANDARD` uses the account's routing settings. Task privacy adds to any privacy
+settings on your account.
 
 ```python
 from camlock import Client, ModelLevel, Privacy, Task
@@ -255,9 +281,9 @@ finds no endpoint that meets the data policy, Camlock raises
 
 ## Look up models
 
-`model_info` and `list_models` read OpenRouter's public catalog. They take a
-`Provider` instead of settings, send no API key, and work before setup.
-`model_info` resolves a registered task's model, sizes included, and returns a
+`model_info` and `list_models` read the provider's public catalog (`Provider.OPENROUTER` or
+`Provider.VERCEL`). They take a `Provider` instead of settings, send no API key, and work
+before setup. `model_info` resolves a registered task's model, sizes included, and returns a
 `ModelInfo`.
 
 ```python
@@ -277,28 +303,33 @@ print([model.model for model in private_embedders])
 `request_kinds`, whether the model serves strict JSON Schema output, and
 whether it has a strict zero-data-retention endpoint. `pricing` holds
 `Decimal` US dollar prices per prompt and completion token, per request, and
-per cached input token read and written. A missing or malformed field is
-`None` (or empty or false). Prices are model-level and exclude tiered pricing
-and variant surcharges: a lookup of a variant such as `:online` describes the
-base model and reports `zdr_available` as `False`.
+per cached input token read and written (`request` is `None` on Vercel AI Gateway).
+A missing or malformed field is `None` (or empty or false).
 
-`list_models` returns a tuple of the models that serve a `RequestKind`, or its
-string value, in OpenRouter's order. `privacy=Privacy.ZDR` keeps only models
-with a strict ZDR endpoint and, as `model_info` does for a ZDR task, reports
-structured output only when one of those endpoints supports it.
-`Privacy.NO_TRAINING` raises `invalid_request`, since no public data confirms
-it. The ZDR list previews routing; a ZDR task can still raise
-`privacy_unavailable`.
+On OpenRouter, prices are model-level and exclude tiered pricing and variant
+surcharges: a lookup of a variant such as `:online` describes the base model
+and reports `zdr_available` as `False`. `list_models` returns a tuple of the
+models that serve a `RequestKind`, or its string value, in OpenRouter's order.
+`privacy=Privacy.ZDR` keeps only models with a strict ZDR endpoint and, as
+`model_info` does for a ZDR task, reports structured output only when one of
+those endpoints supports it. `Privacy.NO_TRAINING` raises `invalid_request`, since
+no public data confirms it. The ZDR list previews routing; a ZDR task can still
+raise `privacy_unavailable`. An OpenRouter catalog call makes two requests, one
+of them a download of about 1 MB, and its `timeout` (10 seconds for `model_info`,
+30 for `list_models`) applies to each request. A model the catalog does not have
+raises `invalid_task` after one request.
 
-A call makes two requests, one of them a download of about 1 MB, and its
-`timeout` (10 seconds for `model_info`, 30 for `list_models`) applies to each
-request. A model the catalog does not have raises `invalid_task` after one
-request, and `list_models(privacy=NO_TRAINING)` makes none. Camlock does not
-cache results.
+On Vercel AI Gateway, `model_info` and `list_models` read public `GET /v1/models`
+(one request) and report `zdr_available` as `False` and `structured_output`
+regardless of task privacy. `list_models(Provider.VERCEL, ..., privacy=Privacy.ZDR)`
+returns `()` without sending a network request, and `privacy=Privacy.NO_TRAINING`
+raises `invalid_request` before any network request. Neither provider's catalog
+results are cached by Camlock.
 
-## Ask binary questions
+## Ask binary questions (OpenRouter)
 
-Register a concrete OpenRouter Decisions model; a size raises `invalid_task`.
+`decide` is supported on OpenRouter only; calling it with `Provider.VERCEL` raises
+`invalid_request`. Register a concrete OpenRouter Decisions model; a size raises `invalid_task`.
 Call `decide` with your selected connection, the text to evaluate, and a mapping
 from question names to instructions. [OpenRouter Decisions model catalog](https://openrouter.ai/api/v1/models?output_modalities=decisions)
 
@@ -324,9 +355,10 @@ Pass `timeout` in seconds to override the default of 10 seconds per HTTP
 phase. Camlock sends the state and instructions to OpenRouter and the
 serving provider.
 
-## Pick one option
+## Pick one option (OpenRouter)
 
-`choose` asks a Decisions model to pick one of at least two options. Register a
+`choose` is supported on OpenRouter only; calling it with `Provider.VERCEL` raises
+`invalid_request`. It asks a Decisions model to pick one of at least two options. Register a
 concrete Decisions model, then pass the text, instructions, and a mapping from
 option names to descriptions.
 
@@ -372,8 +404,8 @@ not support it ignore it. Store the task's model ID and `dimensions` with your
 index and re-embed every entry when either changes, since vectors from
 different models do not compare. `embeddings.model` can differ in form from the
 requested ID. Size batches to about 700,000 numbers per response, the limit for
-providers that return JSON floats. The default `timeout` is 60 seconds. Camlock
-sends the texts to OpenRouter and the serving provider.
+providers that return JSON floats. The default `timeout` is 60 seconds. Camlock sends the texts to
+the configured provider and the serving model provider.
 
 ## Rerank candidates
 
@@ -394,8 +426,10 @@ the documents a nonempty sequence of nonempty strings, not a single string.
 `top_n` must be a positive integer; Camlock sends at most `len(documents)`. The
 score range depends on the model and scores only compare within one model. A
 document missing from the results was not returned, not scored lowest. The
-default `timeout` is 30 seconds. Camlock sends the query and documents to
-OpenRouter and the serving provider.
+default `timeout` is 30 seconds. On Vercel AI Gateway, Camlock sends
+`return_documents: false` and falls back to the requested model ID when the response omits
+`model` or sets it to `null`. Camlock sends the query and documents to the configured provider and the serving model
+provider.
 
 See the [CLI example](https://github.com/nielsmadan/camlock/blob/main/python/examples/README.md) for an optional live walkthrough or
 the [shared contract](https://github.com/nielsmadan/camlock/blob/main/spec/README.md) for the behavior verified offline.

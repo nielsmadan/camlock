@@ -134,6 +134,12 @@ class KeyringStore:
         app_digest = sha256(app_id.encode("utf-8", errors="surrogatepass")).hexdigest()
         self._service = f"camlock:{app_digest}"
 
+    def _windows_target(self, provider: Provider) -> str:
+        # WinVaultKeyring keys entries solely by target; keep OpenRouter on the 0.4.0 slot.
+        if provider is Provider.OPENROUTER:
+            return self._service
+        return f"{self._service}:{provider.value}"
+
     def get_key(self, provider: Provider) -> str | None:
         try:
             backend = _native_backend()
@@ -141,7 +147,9 @@ class KeyringStore:
             if name == _MACOS:
                 return _read_macos_password(self._service, provider.value)
             if name == _WINDOWS:
-                credential = cast(_WindowsBackend, backend)._read_credential(self._service)
+                credential = cast(_WindowsBackend, backend)._read_credential(
+                    self._windows_target(provider)
+                )
                 if credential is None or credential["UserName"] != provider.value:
                     return None
                 return credential.value
@@ -157,7 +165,9 @@ class KeyringStore:
             if name == _MACOS:
                 _set_macos_password(self._service, provider.value, key)
             elif name == _WINDOWS:
-                cast(_WindowsBackend, backend)._set_password(self._service, provider.value, key)
+                cast(_WindowsBackend, backend)._set_password(
+                    self._windows_target(provider), provider.value, key
+                )
             else:
                 backend.set_password(self._service, provider.value, key)
         except Exception:  # noqa: BLE001, S110

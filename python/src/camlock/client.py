@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 import httpx
 
-from . import _openrouter
+from . import _openrouter, _vercel
 from ._openai_compat import _BatchItem
 from .contracts import (
     BatchJob,
@@ -44,6 +44,8 @@ _QUESTION_KEY = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 class _ProviderAdapter(Protocol):
+    SUPPORTED_OPERATIONS: frozenset[str]
+
     def verify_key(self, http_client: httpx.Client | None, api_key: str) -> None: ...
 
     def key_status(self, http_client: httpx.Client | None, api_key: str) -> KeyStatus: ...
@@ -161,9 +163,14 @@ class _ProviderAdapter(Protocol):
 
 
 _ADAPTERS: Mapping[Provider, _ProviderAdapter] = MappingProxyType(
-    {Provider.OPENROUTER: _openrouter}
+    {Provider.OPENROUTER: _openrouter, Provider.VERCEL: _vercel}
 )
 _ENV_VARS = MappingProxyType({info.provider: info.env_var for info in providers()})
+
+
+def _require_operation(provider: Provider, operation: str) -> None:
+    if operation not in _ADAPTERS[provider].SUPPORTED_OPERATIONS:
+        raise CamlockError(ErrorCode.INVALID_REQUEST)
 
 
 def _validate_settings(settings: object) -> None:
@@ -465,6 +472,7 @@ class Client:
         timeout: float = 10.0,
     ) -> Decision:
         _validate_settings(settings)
+        _require_operation(settings.provider, "decide")
         registered = self._require_task(task, allow_size=False)
         model = registered.resolve_model(settings.provider)
         _validate_timeout(timeout)
@@ -493,6 +501,7 @@ class Client:
         timeout: float = 10.0,
     ) -> Choice:
         _validate_settings(settings)
+        _require_operation(settings.provider, "choose")
         registered = self._require_task(task, allow_size=False)
         model = registered.resolve_model(settings.provider)
         _validate_timeout(timeout)
@@ -583,6 +592,7 @@ class Client:
         timeout: float = 60.0,
     ) -> BatchJob:
         _validate_settings(settings)
+        _require_operation(settings.provider, "submit_batch")
         registered = self._require_task(task)
         _validate_timeout(timeout)
         effort = _reasoning_effort(reasoning_effort)
@@ -613,6 +623,8 @@ class Client:
         return key, validated_id
 
     def batch_status(self, settings: Settings, batch_id: str, *, timeout: float = 10.0) -> BatchJob:
+        _validate_settings(settings)
+        _require_operation(settings.provider, "batch_status")
         key, validated_id = self._batch_call_args(settings, batch_id, timeout)
         return _ADAPTERS[settings.provider].batch_status(
             self._http_client, key, validated_id, timeout
@@ -629,6 +641,7 @@ class Client:
         timeout: float = 60.0,
     ) -> BatchResultsPage:
         _validate_settings(settings)
+        _require_operation(settings.provider, "batch_results")
         validated_id = _batch_id(batch_id)
         _validate_timeout(timeout)
         validated_cursor = _batch_cursor(cursor)
@@ -646,12 +659,16 @@ class Client:
         )
 
     def cancel_batch(self, settings: Settings, batch_id: str, *, timeout: float = 10.0) -> BatchJob:
+        _validate_settings(settings)
+        _require_operation(settings.provider, "cancel_batch")
         key, validated_id = self._batch_call_args(settings, batch_id, timeout)
         return _ADAPTERS[settings.provider].cancel_batch(
             self._http_client, key, validated_id, timeout
         )
 
     def delete_batch(self, settings: Settings, batch_id: str, *, timeout: float = 10.0) -> None:
+        _validate_settings(settings)
+        _require_operation(settings.provider, "delete_batch")
         key, validated_id = self._batch_call_args(settings, batch_id, timeout)
         _ADAPTERS[settings.provider].delete_batch(self._http_client, key, validated_id, timeout)
 

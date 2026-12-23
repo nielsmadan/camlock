@@ -1,8 +1,8 @@
 # Camlock for Swift
 
 The `Camlock` library product is the Swift implementation of Camlock: named model
-tasks and explicit OpenRouter connections for macOS 13+ applications, built with
-Swift 6.2 or later and no package dependencies.
+tasks and explicit model-provider connections (OpenRouter and Vercel AI Gateway) for macOS 13+
+applications, built with Swift 6.2 or later and no package dependencies.
 
 ## Installation
 
@@ -42,6 +42,32 @@ nested values of `Completion.parsed`.
 
 `ModelPricing` holds prices as `Foundation.Decimal`, which keeps 38 significant digits: a
 longer price string rounds half-up to 38 digits, where the Python package keeps every digit.
+
+## Providers and KeyStatus
+
+- **OpenRouter** (`Provider.openrouter`, `OPENROUTER_API_KEY`, key page
+  `https://openrouter.ai/settings/keys`): supports `testConnection`, `keyStatus`, `complete`,
+  `decide`, `choose`, `embed`, `rerank`, `submitBatch`, `batchStatus`, `batchResults`,
+  `cancelBatch`, `deleteBatch`, `modelInfo`, and `listModels`.
+- **Vercel AI Gateway** (`Provider.vercel`, `AI_GATEWAY_API_KEY`, key page
+  `https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai%2Fapi-keys`): supports `testConnection`,
+  `keyStatus`, `complete`, `embed`, `rerank`, `modelInfo`, and `listModels`. Calling `decide`,
+  `choose`, or any batch method on `.vercel` throws `CamlockError.invalidRequest`.
+
+`keyStatus(_:)` returns the `KeyStatus` enum:
+
+```swift
+switch try await client.keyStatus(settings) {
+case let .keyLimit(limit):
+    print(limit.remaining as Any)
+case let .accountCredits(credits):
+    print(credits.balance as Any)
+}
+```
+
+`.keyLimit(KeyLimitStatus)` is returned for OpenRouter (`limit`, `remaining`, `limitReset`,
+`usage`, `expiresAt`); `.accountCredits(AccountCreditsStatus)` is returned for Vercel AI Gateway
+(`balance`, `totalUsed`).
 
 ## Keychain
 

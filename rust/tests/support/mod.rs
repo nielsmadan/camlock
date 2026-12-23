@@ -3,6 +3,7 @@
 pub mod contracts;
 pub mod json;
 pub mod openrouter;
+pub mod vercel;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -18,11 +19,16 @@ use serde_json::Value;
 pub use json::FixtureJson;
 
 pub const API: &str = "https://openrouter.ai/api";
+pub const VERCEL_API: &str = "https://ai-gateway.vercel.sh/v1";
 pub const ENV_NAME: &str = "OPENROUTER_API_KEY";
+pub const VERCEL_ENV_NAME: &str = "AI_GATEWAY_API_KEY";
 pub const SYNTHETIC_KEY: &str = "sk-or-v1-synthetic-key";
 pub const ENV_SETTINGS: Settings =
     Settings::new(Provider::OpenRouter, CredentialSource::Environment);
 pub const APP_SETTINGS: Settings = Settings::new(Provider::OpenRouter, CredentialSource::AppKey);
+pub const VERCEL_ENV_SETTINGS: Settings =
+    Settings::new(Provider::Vercel, CredentialSource::Environment);
+pub const VERCEL_APP_SETTINGS: Settings = Settings::new(Provider::Vercel, CredentialSource::AppKey);
 
 pub fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -508,6 +514,21 @@ pub fn env_client(transport: MockTransport, tasks: Vec<Task>) -> Result<camlock:
         camlock::ClientOptions {
             key_store: None,
             environment: Some(env_map([(ENV_NAME, SYNTHETIC_KEY)])),
+            transport: Some(Arc::new(transport)),
+        },
+    )
+    .map_err(|err| format!("create client: {err}"))
+}
+
+pub fn vercel_env_client(
+    transport: MockTransport,
+    tasks: Vec<Task>,
+) -> Result<camlock::Client, String> {
+    camlock::Client::with_options(
+        tasks,
+        camlock::ClientOptions {
+            key_store: None,
+            environment: Some(env_map([(VERCEL_ENV_NAME, SYNTHETIC_KEY)])),
             transport: Some(Arc::new(transport)),
         },
     )

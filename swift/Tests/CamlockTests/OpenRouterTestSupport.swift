@@ -102,6 +102,62 @@ func openRouterCases(_ section: String) throws -> [JSONObject] {
     return try value.map { try #require($0.objectValue) }
 }
 
+func vercelCases(_ section: String) throws -> [JSONObject] {
+    let value = try #require(fixtureObject(named: "vercel")[section]?.arrayValue)
+    return try value.map { try #require($0.objectValue) }
+}
+
+func merged(_ base: JSONObject, _ extra: JSONObject) -> JSONObject {
+    extra.reduce(base) { replacing($0, $1.key, with: $1.value) }
+}
+
+func expectPayload(
+    _ request: HTTPRequest, _ expected: JSONObject, label: String, sourceLocation: SourceLocation = #_sourceLocation,
+) throws {
+    let payload = try sentPayload(request)
+    #expect(jsonEquivalent(payload, .object(expected)), "\(label): \(payload)", sourceLocation: sourceLocation)
+}
+
+func parseRequestOptions(_ options: JSONObject) -> (ReasoningEffort?, Int?)? {
+    var effort: ReasoningEffort?
+    switch options["reasoning_effort"] {
+    case nil, .null?: effort = nil
+    case let .string(name)?:
+        guard let value = exactCase(name, of: ReasoningEffort.self) else { return nil }
+        effort = value
+    default: return nil
+    }
+    switch options["max_output_tokens"] {
+    case nil, .null?: return (effort, nil)
+    case let value?:
+        guard let tokens = integerValue(value) else { return nil }
+        return (effort, tokens)
+    }
+}
+
+func catalogInfo(_ expected: JSONObject, provider: Provider) throws -> ModelInfo {
+    let pricing = try #require(expected["pricing"]?.objectValue)
+    func decimal(_ field: String) -> Decimal? {
+        pricing[field]?.stringValue.flatMap { Decimal(string: $0, locale: Locale(identifier: "en_US_POSIX")) }
+    }
+    let kinds = try #require(expected["request_kinds"]?.arrayValue).map {
+        try #require($0.stringValue.flatMap(RequestKind.init(rawValue:)))
+    }
+    return try ModelInfo(
+        provider: provider,
+        model: #require(expected["model"]?.stringValue),
+        name: expected["name"]?.stringValue,
+        contextLength: integerValue(expected["context_length"]),
+        pricing: ModelPricing(
+            prompt: decimal("prompt"), completion: decimal("completion"), request: decimal("request"),
+            inputCacheRead: decimal("input_cache_read"), inputCacheWrite: decimal("input_cache_write"),
+        ),
+        requestKinds: Set(kinds),
+        structuredOutput: expected["structured_output"] == true,
+        zdrAvailable: expected["zdr_available"] == true,
+    )
+}
+
 func caseName(_ item: JSONObject) -> String {
     item["name"]?.stringValue ?? item["status"].map { "\($0)" } ?? "unnamed"
 }

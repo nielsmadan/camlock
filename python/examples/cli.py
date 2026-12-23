@@ -26,13 +26,21 @@ from camlock import (
     Settings,
     Task,
     configure_cli,
+    providers,
 )
 
 _CONNECTION_FIELD = "ai_connection"
+_PROVIDER_INFO = {info.provider: info for info in providers()}
 
 _TASKS = (
     Task("summary", ModelLevel.SMALL),
-    Task("label", {Provider.OPENROUTER: "openai/gpt-5.6-terra"}),
+    Task(
+        "label",
+        {
+            Provider.OPENROUTER: "openai/gpt-5.6-terra",
+            Provider.VERCEL: "openai/gpt-5.6-terra",
+        },
+    ),
 )
 _SUMMARY = Message(
     "user", "Summarize in one sentence: A rain gauge recorded 12 mm overnight and 3 mm at noon."
@@ -203,7 +211,8 @@ def _save_config(path: Path, contents: str, previous: os.stat_result | None) -> 
 
 def _missing_key_message(settings: Settings) -> str:
     if settings.credential_source is CredentialSource.ENVIRONMENT:
-        return "Set OPENROUTER_API_KEY for the selected environment source."
+        env_var = _PROVIDER_INFO[settings.provider].env_var
+        return f"Set {env_var} for the selected environment source."
     return "Run configure to save a dedicated app key."
 
 
@@ -234,7 +243,8 @@ def _run(
                 _save_config(args.config, updated, previous)
             except (OSError, subprocess.SubprocessError):
                 raise ConfigError("Could not save the app config file.") from None
-        print("OpenRouter accepted the API key. Connection configured.")
+        label = _PROVIDER_INFO[selected.provider].label
+        print(f"{label} accepted the API key. Connection configured.")
         return 0
 
     if settings is None:
@@ -248,7 +258,7 @@ def _run(
         print("API key available." if status.key_available else _missing_key_message(settings))
     elif args.command == "test":
         client.test_connection(settings)
-        print("OpenRouter accepted the API key.")
+        print(f"{_PROVIDER_INFO[settings.provider].label} accepted the API key.")
     elif args.task == "summary":
         print(_terminal_text(client.complete(settings, "summary", [_SUMMARY]).text))
     else:
@@ -265,7 +275,7 @@ def main(argv: Sequence[str] | None = None, *, client: Client | None = None) -> 
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("configure", help="Choose and verify a connection")
     commands.add_parser("status", help="Show local connection status")
-    commands.add_parser("test", help="Verify the selected API key with OpenRouter")
+    commands.add_parser("test", help="Verify the selected API key with the provider")
     complete = commands.add_parser("complete", help="Run a synthetic task")
     complete.add_argument("task", choices=("summary", "label"))
     args = parser.parse_args(argv)

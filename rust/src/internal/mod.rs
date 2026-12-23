@@ -1,7 +1,10 @@
 pub(crate) mod decimal;
+pub(crate) mod http;
 pub(crate) mod json;
+pub(crate) mod openai_compat;
 pub(crate) mod openrouter;
 pub(crate) mod schema;
+pub(crate) mod vercel;
 
 const fn is_unicode_whitespace(ch: char) -> bool {
     matches!(
