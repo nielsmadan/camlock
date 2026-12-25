@@ -39,6 +39,7 @@ _TASKS = (
         {
             Provider.OPENROUTER: "openai/gpt-5.6-terra",
             Provider.VERCEL: "openai/gpt-5.6-terra",
+            Provider.REQUESTY: "openai/gpt-5.6-terra",
         },
     ),
 )

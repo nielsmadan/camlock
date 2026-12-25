@@ -1,0 +1,438 @@
+{
+  "key_checks": [
+    {"name": "model_list", "status": 200, "body": {"data": [{"id": "example/chat-model"}]}},
+    {"name": "empty_list", "status": 200, "body": {"data": []}},
+    {"name": "data_not_a_list", "status": 200, "body": {"data": {"id": "example/chat-model"}}, "error": "invalid_response"},
+    {"name": "missing_data", "status": 200, "body": {}, "error": "invalid_response"},
+    {"name": "non_object", "status": 200, "body": [], "error": "invalid_response"},
+    {"name": "duplicate_keys", "status": 200, "content": "{\"data\":[],\"data\":[]}", "error": "invalid_response"},
+    {"name": "rejected_key", "status": 401, "body": {"error": {"message": "synthetic-sensitive-key"}}, "error": "key_rejected"},
+    {"name": "forbidden_is_key_rejected", "status": 403, "body": {"error": {"message": "synthetic-sensitive-key"}}, "error": "key_rejected"},
+    {"name": "forbidden_preserves_retry_after", "status": 403, "headers": {"Retry-After": "5"}, "body": {"error": {"message": "synthetic-sensitive-key"}}, "error": "key_rejected", "retry_after": 5.0},
+    {"name": "credits_required", "status": 402, "body": {"error": {"message": "synthetic-sensitive-key"}}, "error": "credits_required"},
+    {"name": "rate_limited", "status": 429, "headers": {"Retry-After": "2"}, "body": {"error": {"message": "synthetic-sensitive-key"}}, "error": "rate_limited", "retry_after": 2.0},
+    {"name": "server_error", "status": 503, "body": {"error": {"message": "synthetic-sensitive-key"}}, "error": "provider_error"}
+  ],
+  "model_info_responses": [
+    {
+      "name": "chat_model_numeric_tier_pricing",
+      "responses": {"list": {"status": 200, "body": {"data": [{"id": "example/chat-model", "name": "Example: Chat Model", "api": "chat", "context_window": 400000, "pricing": [{"prompt_tokens_threshold": 0, "input_price": 0.0000002, "output_price": 0.0000012, "cached_price": 0.00000002, "caching_price": 0.00000025}], "supports_structured_output": true}]}}},
+      "expected": {"model": "example/chat-model", "name": "Example: Chat Model", "context_length": 400000, "pricing": {"prompt": "0.0000002", "completion": "0.0000012", "request": null, "input_cache_read": "0.00000002", "input_cache_write": "0.00000025"}, "request_kinds": ["completion"], "structured_output": true, "zdr_available": false}
+    },
+    {
+      "name": "chat_model_string_tier_pricing",
+      "responses": {"list": {"status": 200, "body": {"data": [{"id": "example/chat-model", "name": "Example: Chat Model", "api": "chat", "context_window": 128000, "pricing": [{"prompt_tokens_threshold": 0, "input_price": "0.000001", "output_price": "0.000002", "cached_price": "0.0000001", "caching_price": "0.0000002"}], "supported_parameters": ["max_tokens", "structured_outputs"]}]}}},
+      "expected": {"model": "example/chat-model", "name": "Example: Chat Model", "context_length": 128000, "pricing": {"prompt": "0.000001", "completion": "0.000002", "request": null, "input_cache_read": "0.0000001", "input_cache_write": "0.0000002"}, "request_kinds": ["completion"], "structured_output": true, "zdr_available": false}
+    },
+    {
+      "name": "chat_model_mixed_and_int_tier_pricing",
+      "responses": {"list": {"status": 200, "body": {"data": [{"id": "example/chat-model", "api": "chat", "pricing": [{"prompt_tokens_threshold": 0, "input_price": 0, "output_price": 2, "cached_price": "0", "caching_price": 0.5}]}]}}},
+      "expected": {"model": "example/chat-model", "name": null, "context_length": null, "pricing": {"prompt": "0", "completion": "2", "request": null, "input_cache_read": "0", "input_cache_write": "0.5"}, "request_kinds": ["completion"], "structured_output": false, "zdr_available": false}
+    },
+    {
+      "name": "high_precision_numeric_price",
+      "responses": {"list": {"status": 200, "content": "{\"data\":[{\"id\":\"example/chat-model\",\"api\":\"chat\",\"pricing\":[{\"prompt_tokens_threshold\":0,\"input_price\":0.000000200000000000000001,\"output_price\":1e-30,\"cached_price\":1e30,\"caching_price\":0}]}]}"}},
+      "expected": {"model": "example/chat-model", "name": null, "context_length": null, "pricing": {"prompt": "0.000000200000000000000001", "completion": "1e-30", "request": null, "input_cache_read": "1e30", "input_cache_write": "0"}, "request_kinds": ["completion"], "structured_output": false, "zdr_available": false}
+    },
+    {
+      "name": "embedding_model",
+      "arguments": {"model": "example/embedding-model"},
+      "responses": {"list": {"status": 200, "body": {"data": [{"id": "example/embedding-model", "name": "Example: Embedding Model", "api": "embedding", "context_window": 8192, "pricing": [{"prompt_tokens_threshold": 0, "input_price": 0.00000002, "output_price": 0}]}]}}},
+      "expected": {"model": "example/embedding-model", "name": "Example: Embedding Model", "context_length": 8192, "pricing": {"prompt": "0.00000002", "completion": "0", "request": null, "input_cache_read": null, "input_cache_write": null}, "request_kinds": ["embedding"], "structured_output": false, "zdr_available": false}
+    },
+    {
+      "name": "unknown_api_ignored",
+      "arguments": {"model": "example/audio-model"},
+      "responses": {"list": {"status": 200, "body": {"data": [{"id": "example/audio-model", "name": "Example: Audio Model", "api": "audio"}]}}},
+      "expected": {"model": "example/audio-model", "name": "Example: Audio Model", "context_length": null, "pricing": {"prompt": null, "completion": null, "request": null, "input_cache_read": null, "input_cache_write": null}, "request_kinds": [], "structured_output": false, "zdr_available": false}
+    },
+    {
+      "name": "zdr_task_still_reports_zdr_false",
+      "arguments": {"privacy": "zdr"},
+      "responses": {"list": {"status": 200, "body": {"data": [{"id": "example/chat-model", "api": "chat", "supports_structured_output": true}]}}},
+      "expected": {"model": "example/chat-model", "name": null, "context_length": null, "pricing": {"prompt": null, "completion": null, "request": null, "input_cache_read": null, "input_cache_write": null}, "request_kinds": ["completion"], "structured_output": true, "zdr_available": false}
+    },
+    {
+      "name": "no_training_task_ignores_privacy",
+      "arguments": {"privacy": "no_training"},
+      "responses": {"list": {"status": 200, "body": {"data": [{"id": "example/chat-model", "api": "chat"}]}}},
+      "expected": {"model": "example/chat-model", "name": null, "context_length": null, "pricing": {"prompt": null, "completion": null, "request": null, "input_cache_read": null, "input_cache_write": null}, "request_kinds": ["completion"], "structured_output": false, "zdr_available": false}
+    },
+    {
+      "name": "unsorted_tiers_selects_zero_threshold",
+      "responses": {"list": {"status": 200, "body": {"data": [{"id": "example/chat-model", "api": "chat", "pricing": [{"prompt_tokens_threshold": 100000, "input_price": 0.000005}, {"prompt_tokens_threshold": 0, "input_price": 0.000001, "output_price": 0.000002}, {"prompt_tokens_threshold": 10000, "input_price": 0.000003}]}]}}},
+      "expected": {"model": "example/chat-model", "name": null, "context_length": null, "pricing": {"prompt": "0.000001", "completion": "0.000002", "request": null, "input_cache_read": null, "input_cache_write": null}, "request_kinds": ["completion"], "structured_output": false, "zdr_available": false}
+    },
+    {
+      "name": "duplicate_zero_tiers_first_wins",
+      "responses": {"list": {"status": 200, "body": {"data": [{"id": "example/chat-model", "api": "chat", "pricing": [{"prompt_tokens_threshold": 0, "input_price": 0.000001}, {"prompt_tokens_threshold": 0, "input_price": 0.000009, "output_price": 0.000008}]}]}}},
+      "expected": {"model": "example/chat-model", "name": null, "context_length": null, "pricing": {"prompt": "0.000001", "completion": null, "request": null, "input_cache_read": null, "input_cache_write": null}, "request_kinds": ["completion"], "structured_output": false, "zdr_available": false}
+    },
+    {
+      "name": "missing_zero_tier_leaves_pricing_absent",
+      "responses": {"list": {"status": 200, "body": {"data": [{"id": "example/chat-model", "api": "chat", "pricing": [{"prompt_tokens_threshold": 1000, "input_price": 0.000001}, {"prompt_tokens_threshold": 10000, "input_price": 0.000002}]}]}}},
+      "expected": {"model": "example/chat-model", "name": null, "context_length": null, "pricing": {"prompt": null, "completion": null, "request": null, "input_cache_read": null, "input_cache_write": null}, "request_kinds": ["completion"], "structured_output": false, "zdr_available": false}
+    },
+    {
+      "name": "non_integer_zero_thresholds_ignored",
+      "responses": {"list": {"status": 200, "content": "{\"data\":[{\"id\":\"example/chat-model\",\"api\":\"chat\",\"pricing\":[null,\"bad\",{\"prompt_tokens_threshold\":false,\"input_price\":9},{\"prompt_tokens_threshold\":0.0,\"input_price\":8},{\"prompt_tokens_threshold\":\"0\",\"input_price\":7},{\"prompt_tokens_threshold\":-0,\"input_price\":6},{\"prompt_tokens_threshold\":0,\"input_price\":0.000001}]}]}"}},
+      "expected": {"model": "example/chat-model", "name": null, "context_length": null, "pricing": {"prompt": "0.000001", "completion": null, "request": null, "input_cache_read": null, "input_cache_write": null}, "request_kinds": ["completion"], "structured_output": false, "zdr_available": false}
+    },
+    {
+      "name": "pricing_not_a_list",
+      "responses": {"list": {"status": 200, "body": {"data": [{"id": "example/chat-model", "api": "chat", "pricing": {"input_price": 0.1}}]}}},
+      "expected": {"model": "example/chat-model", "name": null, "context_length": null, "pricing": {"prompt": null, "completion": null, "request": null, "input_cache_read": null, "input_cache_write": null}, "request_kinds": ["completion"], "structured_output": false, "zdr_available": false}
+    },
+    {
+      "name": "negative_and_signed_zero_prices_rejected",
+      "responses": {"list": {"status": 200, "content": "{\"data\":[{\"id\":\"example/chat-model\",\"api\":\"chat\",\"pricing\":[{\"prompt_tokens_threshold\":0,\"input_price\":-0,\"output_price\":-0.0,\"cached_price\":-0.1,\"caching_price\":\"-0\"}]}]}"}},
+      "expected": {"model": "example/chat-model", "name": null, "context_length": null, "pricing": {"prompt": null, "completion": null, "request": null, "input_cache_read": null, "input_cache_write": null}, "request_kinds": ["completion"], "structured_output": false, "zdr_available": false}
+    },
+    {
+      "name": "boolean_and_exponent_out_of_range_prices_rejected",
+      "responses": {"list": {"status": 200, "content": "{\"data\":[{\"id\":\"example/chat-model\",\"api\":\"chat\",\"pricing\":[{\"prompt_tokens_threshold\":0,\"input_price\":true,\"output_price\":1e31,\"cached_price\":1e-31,\"caching_price\":false}]}]}"}},
+      "expected": {"model": "example/chat-model", "name": null, "context_length": null, "pricing": {"prompt": null, "completion": null, "request": null, "input_cache_read": null, "input_cache_write": null}, "request_kinds": ["completion"], "structured_output": false, "zdr_available": false}
+    },
+    {
+      "name": "zero_with_out_of_range_exponent_rejected",
+      "responses": {"list": {"status": 200, "content": "{\"data\":[{\"id\":\"example/chat-model\",\"api\":\"chat\",\"pricing\":[{\"prompt_tokens_threshold\":0,\"input_price\":0e31,\"output_price\":0e-31,\"cached_price\":\"0e31\",\"caching_price\":\"0e-31\"}]}]}"}},
+      "expected": {"model": "example/chat-model", "name": null, "context_length": null, "pricing": {"prompt": null, "completion": null, "request": null, "input_cache_read": null, "input_cache_write": null}, "request_kinds": ["completion"], "structured_output": false, "zdr_available": false}
+    },
+    {
+      "name": "malformed_string_prices_rejected",
+      "responses": {"list": {"status": 200, "body": {"data": [{"id": "example/chat-model", "api": "chat", "pricing": [{"prompt_tokens_threshold": 0, "input_price": "1e31", "output_price": "-1", "cached_price": " 0.1 ", "caching_price": "NaN"}]}]}}},
+      "expected": {"model": "example/chat-model", "name": null, "context_length": null, "pricing": {"prompt": null, "completion": null, "request": null, "input_cache_read": null, "input_cache_write": null}, "request_kinds": ["completion"], "structured_output": false, "zdr_available": false}
+    },
+    {
+      "name": "non_boolean_structured_output_ignored",
+      "responses": {"list": {"status": 200, "body": {"data": [{"id": "example/chat-model", "name": "  ", "api": "chat", "context_window": 0, "supports_structured_output": 1, "supported_parameters": {"structured_outputs": true}}]}}},
+      "expected": {"model": "example/chat-model", "name": null, "context_length": null, "pricing": {"prompt": null, "completion": null, "request": null, "input_cache_read": null, "input_cache_write": null}, "request_kinds": ["completion"], "structured_output": false, "zdr_available": false}
+    },
+    {
+      "name": "fractional_context_window",
+      "responses": {"list": {"status": 200, "body": {"data": [{"id": "example/chat-model", "context_window": 8192.0}]}}},
+      "expected": {"model": "example/chat-model", "name": null, "context_length": null, "pricing": {"prompt": null, "completion": null, "request": null, "input_cache_read": null, "input_cache_write": null}, "request_kinds": [], "structured_output": false, "zdr_available": false}
+    },
+    {
+      "name": "missing_model_in_list",
+      "responses": {"list": {"status": 200, "body": {"data": [{"id": "example/other-model", "api": "chat"}]}}},
+      "error": "invalid_task",
+      "status": null
+    },
+    {
+      "name": "case_variant_not_matched",
+      "arguments": {"model": "Example/Chat-Model"},
+      "responses": {"list": {"status": 200, "body": {"data": [{"id": "example/chat-model", "api": "chat"}]}}},
+      "error": "invalid_task",
+      "status": null
+    },
+    {
+      "name": "data_not_a_list",
+      "responses": {"list": {"status": 200, "body": {"data": {"id": "example/chat-model"}}}},
+      "error": "invalid_response",
+      "status": 200
+    },
+    {
+      "name": "duplicate_keys",
+      "responses": {"list": {"status": 200, "content": "{\"data\":[{\"id\":\"example/chat-model\",\"id\":\"example/other-model\"}]}"}},
+      "error": "invalid_response",
+      "status": 200
+    },
+    {
+      "name": "nan_constant",
+      "responses": {"list": {"status": 200, "content": "{\"data\":[{\"id\":\"example/chat-model\",\"context_window\":NaN}]}"}},
+      "error": "invalid_response",
+      "status": 200
+    },
+    {
+      "name": "overflowing_float_price",
+      "responses": {"list": {"status": 200, "content": "{\"data\":[{\"id\":\"example/chat-model\",\"api\":\"chat\",\"pricing\":[{\"prompt_tokens_threshold\":0,\"input_price\":1e309}]}]}"}},
+      "error": "invalid_response",
+      "status": 200
+    },
+    {
+      "name": "overflowing_float_elsewhere",
+      "responses": {"list": {"status": 200, "content": "{\"data\":[{\"id\":\"example/chat-model\",\"other\":1e309}]}"}},
+      "error": "invalid_response",
+      "status": 200
+    },
+    {
+      "name": "http_404_is_provider_error",
+      "responses": {"list": {"status": 404, "body": {"error": {"message": "synthetic-sensitive-key Synthetic prompt"}}}},
+      "error": "provider_error",
+      "status": 404
+    },
+    {
+      "name": "unauthenticated",
+      "responses": {"list": {"status": 401, "body": {"error": {"message": "synthetic-sensitive-key Synthetic prompt"}}}},
+      "error": "provider_error",
+      "status": 401
+    },
+    {
+      "name": "payment_required",
+      "responses": {"list": {"status": 402, "body": {"error": {"message": "synthetic-sensitive-key Synthetic prompt"}}}},
+      "error": "provider_error",
+      "status": 402
+    },
+    {
+      "name": "forbidden",
+      "responses": {"list": {"status": 403, "body": {"error": {"message": "synthetic-sensitive-key Synthetic prompt"}}}},
+      "error": "provider_error",
+      "status": 403
+    },
+    {
+      "name": "rate_limited",
+      "responses": {"list": {"status": 429, "headers": {"Retry-After": "2"}, "body": {"error": {"message": "synthetic-sensitive-key Synthetic prompt"}}}},
+      "error": "rate_limited",
+      "status": 429,
+      "retry_after": 2.0
+    },
+    {
+      "name": "unavailable",
+      "responses": {"list": {"status": 503, "body": {"error": {"message": "synthetic-sensitive-key Synthetic prompt"}}}},
+      "error": "provider_error",
+      "status": 503
+    }
+  ],
+  "model_list_responses": [
+    {
+      "name": "completion_models",
+      "arguments": {"kind": "completion"},
+      "responses": {"list": {"status": 200, "body": {"data": [{"id": "example/second-chat", "name": "Example: Second Chat", "api": "chat", "context_window": 128000, "pricing": [{"prompt_tokens_threshold": 0, "input_price": "0.000001", "output_price": 0.000002}]}, {"id": "example/embedding-model", "api": "embedding"}, {"id": "example/chat-model", "name": "Example: Chat Model", "api": "chat", "context_window": 400000, "pricing": [{"prompt_tokens_threshold": 0, "input_price": 0.0000002, "output_price": 0.0000012, "cached_price": 0.00000002, "caching_price": 0.00000025}], "supports_structured_output": true}]}}},
+      "expected": [
+        {"model": "example/second-chat", "name": "Example: Second Chat", "context_length": 128000, "pricing": {"prompt": "0.000001", "completion": "0.000002", "request": null, "input_cache_read": null, "input_cache_write": null}, "request_kinds": ["completion"], "structured_output": false, "zdr_available": false},
+        {"model": "example/chat-model", "name": "Example: Chat Model", "context_length": 400000, "pricing": {"prompt": "0.0000002", "completion": "0.0000012", "request": null, "input_cache_read": "0.00000002", "input_cache_write": "0.00000025"}, "request_kinds": ["completion"], "structured_output": true, "zdr_available": false}
+      ]
+    },
+    {
+      "name": "embedding_models",
+      "arguments": {"kind": "embedding"},
+      "responses": {"list": {"status": 200, "body": {"data": [{"id": "example/embedding-model", "name": "Example: Embedding Model", "api": "embedding", "context_window": 8192, "pricing": [{"prompt_tokens_threshold": 0, "input_price": 0.00000002, "output_price": 0}]}, {"id": "example/chat-model", "api": "chat"}]}}},
+      "expected": [{"model": "example/embedding-model", "name": "Example: Embedding Model", "context_length": 8192, "pricing": {"prompt": "0.00000002", "completion": "0", "request": null, "input_cache_read": null, "input_cache_write": null}, "request_kinds": ["embedding"], "structured_output": false, "zdr_available": false}]
+    },
+    {
+      "name": "rerank_models_empty",
+      "arguments": {"kind": "rerank"},
+      "responses": {"list": {"status": 200, "body": {"data": [{"id": "example/chat-model", "api": "chat"}, {"id": "example/embedding-model", "api": "embedding"}]}}},
+      "expected": []
+    },
+    {
+      "name": "decision_models_empty",
+      "arguments": {"kind": "decision"},
+      "responses": {"list": {"status": 200, "body": {"data": [{"id": "example/chat-model", "api": "chat"}, {"id": "example/embedding-model", "api": "embedding"}]}}},
+      "expected": []
+    },
+    {
+      "name": "skips_malformed_entries",
+      "arguments": {"kind": "embedding"},
+      "responses": {"list": {"status": 200, "body": {"data": ["bad", null, {"api": "embedding"}, {"id": "  ", "api": "embedding"}, {"id": 7, "api": "embedding"}, {"id": "example/no-api"}, {"id": "example/ok", "api": "embedding", "context_window": 0, "pricing": "free"}]}}},
+      "expected": [{"model": "example/ok", "name": null, "context_length": null, "pricing": {"prompt": null, "completion": null, "request": null, "input_cache_read": null, "input_cache_write": null}, "request_kinds": ["embedding"], "structured_output": false, "zdr_available": false}]
+    },
+    {
+      "name": "empty_list",
+      "arguments": {"kind": "embedding"},
+      "responses": {"list": {"status": 200, "body": {"data": []}}},
+      "expected": []
+    },
+    {
+      "name": "zdr_returns_empty_without_request",
+      "arguments": {"kind": "completion", "privacy": "zdr"},
+      "responses": {},
+      "expected": []
+    },
+    {
+      "name": "no_training_is_not_filterable",
+      "arguments": {"kind": "completion", "privacy": "no_training"},
+      "responses": {},
+      "error": "invalid_request",
+      "status": null
+    },
+    {
+      "name": "data_not_a_list",
+      "arguments": {"kind": "completion"},
+      "responses": {"list": {"status": 200, "body": {"data": {"id": "example/chat-model"}}}},
+      "error": "invalid_response",
+      "status": 200
+    },
+    {
+      "name": "list_duplicate_keys",
+      "arguments": {"kind": "completion"},
+      "responses": {"list": {"status": 200, "content": "{\"data\":[{\"id\":\"example/chat-model\",\"id\":\"example/other-model\",\"api\":\"chat\"}]}"}},
+      "error": "invalid_response",
+      "status": 200
+    },
+    {
+      "name": "list_overflowing_float",
+      "arguments": {"kind": "completion"},
+      "responses": {"list": {"status": 200, "content": "{\"data\":[{\"id\":\"example/chat-model\",\"api\":\"chat\",\"pricing\":[{\"prompt_tokens_threshold\":0,\"input_price\":1e309}]}]}"}},
+      "error": "invalid_response",
+      "status": 200
+    },
+    {
+      "name": "list_not_found",
+      "arguments": {"kind": "completion"},
+      "responses": {"list": {"status": 404, "body": {"error": {"message": "synthetic-sensitive-key Synthetic prompt"}}}},
+      "error": "provider_error",
+      "status": 404
+    },
+    {
+      "name": "list_unauthenticated",
+      "arguments": {"kind": "completion"},
+      "responses": {"list": {"status": 401, "body": {"error": {"message": "synthetic-sensitive-key Synthetic prompt"}}}},
+      "error": "provider_error",
+      "status": 401
+    },
+    {
+      "name": "list_payment_required",
+      "arguments": {"kind": "completion"},
+      "responses": {"list": {"status": 402, "body": {"error": {"message": "synthetic-sensitive-key Synthetic prompt"}}}},
+      "error": "provider_error",
+      "status": 402
+    },
+    {
+      "name": "list_forbidden",
+      "arguments": {"kind": "completion"},
+      "responses": {"list": {"status": 403, "body": {"error": {"message": "synthetic-sensitive-key Synthetic prompt"}}}},
+      "error": "provider_error",
+      "status": 403
+    },
+    {
+      "name": "list_rate_limited",
+      "arguments": {"kind": "completion"},
+      "responses": {"list": {"status": 429, "headers": {"Retry-After": "1.5"}, "body": {"error": {"message": "synthetic-sensitive-key Synthetic prompt"}}}},
+      "error": "rate_limited",
+      "status": 429,
+      "retry_after": 1.5
+    },
+    {
+      "name": "list_unavailable",
+      "arguments": {"kind": "completion"},
+      "responses": {"list": {"status": 503, "body": {"error": {"message": "synthetic-sensitive-key Synthetic prompt"}}}},
+      "error": "provider_error",
+      "status": 503
+    }
+  ],
+  "http_errors": [
+    {"status": 400, "error": "invalid_request"},
+    {"status": 401, "body": {"error": {"message": "synthetic-sensitive-key"}}, "error": "key_rejected"},
+    {"status": 402, "body": {"error": {"message": "synthetic-sensitive-key"}}, "error": "credits_required"},
+    {"status": 403, "body": {"error": {"message": "synthetic-sensitive-key"}}, "error": "forbidden"},
+    {"status": 404, "body": {"error": {"message": "synthetic-sensitive-key"}}, "error": "provider_error"},
+    {"status": 408, "body": {"error": {"message": "synthetic-sensitive-key"}}, "error": "timeout"},
+    {"status": 413, "body": {"error": {"message": "synthetic-sensitive-key"}}, "error": "invalid_request"},
+    {"status": 422, "body": {"error": {"message": "synthetic-sensitive-key"}}, "error": "invalid_request"},
+    {"status": 429, "body": {"error": {"message": "synthetic-sensitive-key"}}, "error": "rate_limited"},
+    {"name": "429_retry_after", "status": 429, "headers": {"Retry-After": "7"}, "body": {"error": {"message": "synthetic-sensitive-key"}}, "error": "rate_limited", "retry_after": 7.0},
+    {"name": "429_date_retry_after", "status": 429, "headers": {"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}, "body": {"error": {"message": "synthetic-sensitive-key"}}, "error": "rate_limited"},
+    {"status": 500, "body": {"error": {"message": "synthetic-sensitive-key"}}, "error": "provider_error"},
+    {"name": "503_retry_after", "status": 503, "headers": {"Retry-After": "30"}, "body": {"error": {"message": "synthetic-sensitive-key"}}, "error": "provider_error", "retry_after": 30.0},
+    {"status": 504, "body": {"error": {"message": "synthetic-sensitive-key"}}, "error": "timeout"}
+  ],
+  "completion_choices": [
+    {"name": "partial", "choice": {"finish_reason": "length", "message": {"content": "A partial answer"}}, "error": "incomplete_response"},
+    {"name": "unfinished", "choice": {"finish_reason": null, "message": {"content": "A partial answer"}}, "error": "incomplete_response"},
+    {"name": "tool_requested", "choice": {"finish_reason": "tool_calls", "message": {"content": "A partial answer"}}, "error": "incomplete_response"},
+    {"name": "blank_text", "choice": {"finish_reason": "stop", "message": {"content": "  "}}, "error": "incomplete_response"},
+    {"name": "filtered", "choice": {"finish_reason": "content_filter", "message": {"content": "A partial answer"}}, "error": "content_filtered"},
+    {"name": "refusal", "choice": {"finish_reason": "stop", "message": {"content": null, "refusal": "synthetic refusal"}}, "error": "content_filtered"},
+    {"name": "provider_error_finish", "choice": {"finish_reason": "error", "message": {"content": "A partial answer"}}, "error": "provider_error"},
+    {"name": "invalid_content", "choice": {"finish_reason": "stop", "message": {"content": ["A paragraph"]}}, "error": "invalid_response"}
+  ],
+  "completion_responses": [
+    {"name": "missing_model", "status": 200, "body": {"choices": [{"finish_reason": "stop", "message": {"content": "Synthetic answer"}}]}, "error": "invalid_response"},
+    {"name": "blank_model", "status": 200, "body": {"model": " ", "choices": [{"finish_reason": "stop", "message": {"content": "Synthetic answer"}}]}, "error": "invalid_response"},
+    {"name": "non_string_model", "status": 200, "body": {"model": 3, "choices": [{"finish_reason": "stop", "message": {"content": "Synthetic answer"}}]}, "error": "invalid_response"},
+    {"name": "missing_choices", "status": 200, "body": {"model": "example/model"}, "error": "invalid_response"},
+    {"name": "empty_choices", "status": 200, "body": {"model": "example/model", "choices": []}, "error": "invalid_response"},
+    {"name": "non_list_choices", "status": 200, "body": {"model": "example/model", "choices": {"finish_reason": "stop", "message": {"content": "Synthetic answer"}}}, "error": "invalid_response"},
+    {"name": "malformed_later_choice", "status": 200, "body": {"model": "example/model", "choices": [{"finish_reason": "stop", "message": {"content": "Synthetic answer"}}, null]}, "error": "invalid_response"}
+  ],
+  "request_options": [
+    {"name": "defaults", "options": {}, "payload": {}},
+    {"name": "privacy_standard", "privacy": "standard", "options": {}, "payload": {}},
+    {"name": "privacy_no_training", "privacy": "no_training", "options": {}, "error": "invalid_request"},
+    {"name": "privacy_zdr", "privacy": "zdr", "options": {}, "error": "invalid_request"},
+    {"name": "reasoning_effort_null", "options": {"reasoning_effort": null}, "payload": {}},
+    {"name": "reasoning_effort_none", "options": {"reasoning_effort": "none"}, "payload": {"reasoning_effort": "none"}},
+    {"name": "reasoning_effort_minimal", "options": {"reasoning_effort": "minimal"}, "payload": {"reasoning_effort": "min"}},
+    {"name": "reasoning_effort_low", "options": {"reasoning_effort": "low"}, "payload": {"reasoning_effort": "low"}},
+    {"name": "reasoning_effort_medium", "options": {"reasoning_effort": "medium"}, "payload": {"reasoning_effort": "medium"}},
+    {"name": "reasoning_effort_high", "options": {"reasoning_effort": "high"}, "payload": {"reasoning_effort": "high"}},
+    {"name": "reasoning_effort_xhigh", "options": {"reasoning_effort": "xhigh"}, "payload": {"reasoning_effort": "xhigh"}},
+    {"name": "reasoning_effort_max", "options": {"reasoning_effort": "max"}, "payload": {"reasoning_effort": "max"}},
+    {"name": "unknown_reasoning_effort", "options": {"reasoning_effort": "extreme"}, "error": "invalid_request"},
+    {"name": "uppercase_reasoning_effort", "options": {"reasoning_effort": "HIGH"}, "error": "invalid_request"},
+    {"name": "non_string_reasoning_effort", "options": {"reasoning_effort": 3}, "error": "invalid_request"},
+    {"name": "max_output_tokens", "options": {"max_output_tokens": 4096}, "payload": {"max_tokens": 4096}},
+    {"name": "max_output_tokens_one", "options": {"max_output_tokens": 1}, "payload": {"max_tokens": 1}},
+    {"name": "max_output_tokens_null", "options": {"max_output_tokens": null}, "payload": {}},
+    {"name": "effort_and_max_output_tokens", "options": {"reasoning_effort": "low", "max_output_tokens": 800}, "payload": {"reasoning_effort": "low", "max_tokens": 800}},
+    {"name": "minimal_effort_and_max_output_tokens", "options": {"reasoning_effort": "minimal", "max_output_tokens": 800}, "payload": {"reasoning_effort": "min", "max_tokens": 800}},
+    {"name": "zero_max_output_tokens", "options": {"max_output_tokens": 0}, "error": "invalid_request"},
+    {"name": "negative_max_output_tokens", "options": {"max_output_tokens": -1}, "error": "invalid_request"},
+    {"name": "fractional_max_output_tokens", "options": {"max_output_tokens": 1.5}, "error": "invalid_request"},
+    {"name": "integral_float_max_output_tokens", "options": {"max_output_tokens": 100.0}, "error": "invalid_request"},
+    {"name": "boolean_max_output_tokens", "options": {"max_output_tokens": true}, "error": "invalid_request"},
+    {"name": "string_max_output_tokens", "options": {"max_output_tokens": "100"}, "error": "invalid_request"}
+  ],
+  "usage": [
+    {"name": "full", "usage": {"prompt_tokens": 120, "completion_tokens": 48, "total_tokens": 168, "completion_tokens_details": {"reasoning_tokens": 32}, "cost": 0.00042}, "expected": {"prompt_tokens": 120, "completion_tokens": 48, "reasoning_tokens": 32, "cost": 0.00042}},
+    {"name": "no_cost", "usage": {"prompt_tokens": 10, "completion_tokens": 5}, "expected": {"prompt_tokens": 10, "completion_tokens": 5, "reasoning_tokens": null, "cost": null}},
+    {"name": "malformed_fields", "usage": {"prompt_tokens": "120", "completion_tokens": -1, "completion_tokens_details": [32], "cost": true}, "expected": {"prompt_tokens": null, "completion_tokens": null, "reasoning_tokens": null, "cost": null}},
+    {"name": "non_object", "usage": [120, 48], "expected": null},
+    {"name": "null", "usage": null, "expected": null},
+    {"name": "absent", "expected": null}
+  ],
+  "structured": {
+    "schema": {
+      "type": "object",
+      "properties": {"labels": {"type": "array", "items": {"$ref": "#/$defs/label"}}},
+      "required": ["labels"],
+      "additionalProperties": false,
+      "$defs": {
+        "label": {
+          "type": "object",
+          "properties": {"name": {"type": "string"}, "confidence": {"type": "number"}},
+          "required": ["name", "confidence"],
+          "additionalProperties": false
+        }
+      }
+    },
+    "valid_text": "{\"labels\":[{\"name\":\"draft\",\"confidence\":0.5}]}",
+    "expected": {"labels": [{"name": "draft", "confidence": 0.5}]},
+    "invalid_text": [
+      {"name": "missing_nested_field", "text": "{\"labels\":[{\"name\":\"draft\"}]}"},
+      {"name": "extra_nested_field", "text": "{\"labels\":[{\"name\":\"draft\",\"confidence\":0.5,\"extra\":true}]}"},
+      {"name": "incorrect_nested_type", "text": "{\"labels\":[{\"name\":\"draft\",\"confidence\":\"high\"}]}"},
+      {"name": "wrong_root_type", "text": "[]"},
+      {"name": "malformed_json", "text": "{\"labels\":["},
+      {"name": "duplicate_structured_key", "text": "{\"labels\":[{\"name\":\"draft\",\"\\u006eame\":\"final\",\"confidence\":0.5}]}"},
+      {"name": "non_json_number", "text": "{\"labels\":[{\"name\":\"draft\",\"confidence\":NaN}]}"}
+    ]
+  },
+  "embedding_responses": [
+    {"name": "base64_vectors_with_cost", "status": 200, "expected": {"vectors": [[0.5, -0.25, 1.0], [-1.0, 0.0, 2.0]], "dimensions": 3, "usage": {"prompt_tokens": 15, "completion_tokens": null, "reasoning_tokens": null, "cost": 3e-07}}, "body": {"object": "list", "data": [{"object": "embedding", "embedding": "AAAAPwAAgL4AAIA/", "index": 0}, {"object": "embedding", "embedding": "AACAvwAAAAAAAABA", "index": 1}], "model": "example/serving-embedding-model", "usage": {"prompt_tokens": 15, "total_tokens": 15, "cost": 3e-07}}},
+    {"name": "float_list_vectors", "status": 200, "expected": {"vectors": [[0.5, -0.25], [-1.5, 2.0]], "dimensions": 2, "usage": {"prompt_tokens": 15, "completion_tokens": null, "reasoning_tokens": null, "cost": 3e-07}}, "body": {"object": "list", "data": [{"object": "embedding", "embedding": [0.5, -0.25], "index": 0}, {"object": "embedding", "embedding": [-1.5, 2], "index": 1}], "model": "example/serving-embedding-model", "usage": {"prompt_tokens": 15, "total_tokens": 15, "cost": 3e-07}}},
+    {"name": "no_index_uses_list_order", "status": 200, "expected": {"vectors": [[0.5, -0.25, 1.0], [-1.0, 0.0, 2.0]], "dimensions": 3, "usage": {"prompt_tokens": 15, "completion_tokens": null, "reasoning_tokens": null, "cost": 3e-07}}, "body": {"object": "list", "data": [{"object": "embedding", "embedding": "AAAAPwAAgL4AAIA/"}, {"object": "embedding", "embedding": "AACAvwAAAAAAAABA"}], "model": "example/serving-embedding-model", "usage": {"prompt_tokens": 15, "total_tokens": 15, "cost": 3e-07}}},
+    {"name": "out_of_order_indices", "status": 200, "expected": {"vectors": [[0.5, -0.25, 1.0], [-1.0, 0.0, 2.0]], "dimensions": 3, "usage": {"prompt_tokens": 15, "completion_tokens": null, "reasoning_tokens": null, "cost": 3e-07}}, "body": {"object": "list", "data": [{"object": "embedding", "embedding": "AACAvwAAAAAAAABA", "index": 1}, {"object": "embedding", "embedding": "AAAAPwAAgL4AAIA/", "index": 0}], "model": "example/serving-embedding-model", "usage": {"prompt_tokens": 15, "total_tokens": 15, "cost": 3e-07}}},
+    {"name": "dimensions_and_input_type_forwarded", "status": 200, "expected": {"vectors": [[0.5, -0.25], [1.0, 2.0]], "dimensions": 2, "usage": {"prompt_tokens": 15, "completion_tokens": null, "reasoning_tokens": null, "cost": 3e-07}}, "arguments": {"dimensions": 2, "input_type": "search_query"}, "body": {"object": "list", "data": [{"object": "embedding", "embedding": "AAAAPwAAgL4=", "index": 0}, {"object": "embedding", "embedding": "AACAPwAAAEA=", "index": 1}], "model": "example/serving-embedding-model", "usage": {"prompt_tokens": 15, "total_tokens": 15, "cost": 3e-07}}},
+    {"name": "no_usage", "status": 200, "expected": {"vectors": [[0.5, -0.25, 1.0], [-1.0, 0.0, 2.0]], "dimensions": 3, "usage": null}, "body": {"object": "list", "data": [{"object": "embedding", "embedding": "AAAAPwAAgL4AAIA/", "index": 0}, {"object": "embedding", "embedding": "AACAvwAAAAAAAABA", "index": 1}], "model": "example/serving-embedding-model"}},
+    {"name": "missing_data", "status": 200, "body": {"object": "list", "model": "example/serving-embedding-model"}, "error": "invalid_response"},
+    {"name": "mismatched_lengths", "status": 200, "body": {"object": "list", "data": [{"object": "embedding", "embedding": "AAAAPwAAgL4AAIA/", "index": 0}, {"object": "embedding", "embedding": "AACAPwAAAEA=", "index": 1}], "model": "example/serving-embedding-model"}, "error": "invalid_response"},
+    {"name": "length_differs_from_dimensions", "status": 200, "arguments": {"dimensions": 2}, "body": {"object": "list", "data": [{"object": "embedding", "embedding": "AAAAPwAAgL4AAIA/", "index": 0}, {"object": "embedding", "embedding": "AACAvwAAAAAAAABA", "index": 1}], "model": "example/serving-embedding-model"}, "error": "invalid_response"},
+    {"name": "blank_model", "status": 200, "body": {"object": "list", "data": [{"object": "embedding", "embedding": "AAAAPwAAgL4AAIA/", "index": 0}, {"object": "embedding", "embedding": "AACAvwAAAAAAAABA", "index": 1}], "model": " "}, "error": "invalid_response"},
+    {"name": "forbidden", "status": 403, "body": {"error": {"message": "synthetic-sensitive-key Synthetic prompt"}}, "error": "forbidden"},
+    {"name": "bad_request", "status": 400, "body": {"error": {"type": "invalid_request_error", "message": "synthetic-sensitive-key Synthetic prompt"}}, "error": "invalid_request"}
+  ],
+  "unsupported_operations": [
+    {"name": "key_status", "operation": "key_status", "error": "invalid_request"},
+    {"name": "rerank", "operation": "rerank", "error": "invalid_request"},
+    {"name": "decide", "operation": "decide", "error": "invalid_request"},
+    {"name": "choose", "operation": "choose", "error": "invalid_request"},
+    {"name": "submit_batch", "operation": "submit_batch", "error": "invalid_request"},
+    {"name": "batch_status", "operation": "batch_status", "error": "invalid_request"},
+    {"name": "batch_results", "operation": "batch_results", "error": "invalid_request"},
+    {"name": "cancel_batch", "operation": "cancel_batch", "error": "invalid_request"},
+    {"name": "delete_batch", "operation": "delete_batch", "error": "invalid_request"}
+  ]
+}

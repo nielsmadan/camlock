@@ -1,7 +1,7 @@
 # Camlock
 
-Camlock gives applications named model tasks and explicit model-provider connections (OpenRouter
-and Vercel AI Gateway). The shared
+Camlock gives applications named model tasks and explicit model-provider connections (OpenRouter,
+Vercel AI Gateway, and Requesty). The shared
 contract and synthetic fixtures live in `spec/`; the Python package lives in `python/`, the
 Swift package in `swift/` (read `swift/AGENTS.md` first), the TypeScript package in
 `typescript/` (read `typescript/AGENTS.md` first), and the Rust crate in `rust/` (read

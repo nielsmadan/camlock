@@ -1,7 +1,7 @@
 # Camlock for TypeScript
 
 The `camlock` npm package is the TypeScript implementation of Camlock: named model tasks and
-explicit model-provider connections (OpenRouter and Vercel AI Gateway) for applications. It has no
+explicit model-provider connections (OpenRouter, Vercel AI Gateway, and Requesty) for applications. It has no
 runtime dependencies and uses only Web-standard APIs (`fetch`, `AbortController`, `TextDecoder`),
 so it runs on Node.js 22.14 or newer, Bun, Deno, edge runtimes and browsers. It ships ESM only.
 
@@ -52,6 +52,13 @@ ascending order.
   `https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai%2Fapi-keys`): supports `testConnection`,
   `keyStatus`, `complete`, `embed`, `rerank`, `modelInfo`, and `listModels`. Calling `decide`,
   `choose`, or any batch method with `Provider.VERCEL` rejects with `invalid_request`.
+- **Requesty** (`Provider.REQUESTY`, `REQUESTY_API_KEY`, key page
+  `https://app.requesty.ai/api-keys`): supports `testConnection`, `complete` (top-level
+  `reasoning_effort` with `'minimal'` mapped to `'min'`, `usage.cost`), `embed`, `modelInfo`, and
+  `listModels`. Only `Privacy.STANDARD` is supported on `complete` and `embed`
+  (`Privacy.NO_TRAINING` and `Privacy.ZDR` reject with `invalid_request`), and calling
+  `keyStatus`, `rerank`, `decide`, `choose`, or any batch method with `Provider.REQUESTY` rejects
+  with `invalid_request`.
 
 `keyStatus(settings)` returns the `KeyStatus` discriminated union
 (`KeyLimitStatus | AccountCreditsStatus`):
@@ -67,7 +74,7 @@ if (status.kind === 'key_limit') {
 
 `KeyLimitStatus` (`kind: 'key_limit'`, OpenRouter) exposes `limit`, `remaining`, `limitReset`,
 `usage`, and `expiresAt`. `AccountCreditsStatus` (`kind: 'account_credits'`, Vercel AI Gateway)
-exposes `balance` and `totalUsed`.
+exposes `balance` and `totalUsed`. `Provider.REQUESTY` rejects `keyStatus` with `invalid_request`.
 
 ## Runtime notes
 

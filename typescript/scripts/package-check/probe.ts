@@ -18,6 +18,7 @@ import { CamlockError as SubpathError } from 'camlock/errors';
 
 const KEY = 'synthetic-key';
 const VERCEL_KEY = 'synthetic-vercel-key';
+const REQUESTY_KEY = 'synthetic-requesty-key';
 const ENTRY = {
   id: 'example/embedding-model',
   name: 'Example: Embedding Model',
@@ -32,6 +33,13 @@ const VERCEL_ENTRY = {
   type: 'embedding',
   context_window: 8192,
   pricing: { input: '0.00000002', output: '0' },
+};
+const REQUESTY_ENTRY = {
+  id: 'example/requesty-embed-model',
+  name: 'Example: Requesty Embed Model',
+  api: 'embedding',
+  context_window: 8192,
+  pricing: [{ prompt_tokens_threshold: 0, input_price: 0.00000002, output_price: 0 }],
 };
 const LABEL = '{"label":{"category":"billing","reason":"Duplicate"}}';
 
@@ -72,21 +80,63 @@ function syntheticFetch(steps: string[]): FetchLike {
   return (url, init) => {
     const method = init?.method ?? 'GET';
     const isVercel = url.startsWith('https://ai-gateway.vercel.sh');
-    const [path = '', search] = url
-      .replace(isVercel ? 'https://ai-gateway.vercel.sh' : 'https://openrouter.ai', '')
-      .split('?');
+    const isRequesty = url.startsWith('https://router.requesty.ai');
+    const origin = isVercel
+      ? 'https://ai-gateway.vercel.sh'
+      : isRequesty
+        ? 'https://router.requesty.ai'
+        : 'https://openrouter.ai';
+    const [path = '', search] = url.replace(origin, '').split('?');
     const query = search === undefined ? '' : `?${search}`;
-    steps.push(`${isVercel ? 'vercel:' : ''}${method} ${path}${query}`);
+    const prefix = isVercel ? 'vercel:' : isRequesty ? 'requesty:' : '';
+    const auth = init?.headers['Authorization'];
+    steps.push(
+      isRequesty && method === 'GET' && path === '/v1/models'
+        ? `${prefix}${method} ${path}${auth === undefined ? ' (public)' : ' (auth)'}`
+        : `${prefix}${method} ${path}${query}`,
+    );
     const catalog = isVercel
       ? path === '/v1/models'
-      : /^\/api\/v1\/(?:models|model\/|endpoints\/zdr)/.test(path);
-    const expectedKey = isVercel ? VERCEL_KEY : KEY;
-    expect(
-      catalog || init?.headers['Authorization'] === `Bearer ${expectedKey}`,
-      `authorization for ${path}`,
-    );
+      : isRequesty
+        ? path === '/v1/models' && auth === undefined
+        : /^\/api\/v1\/(?:models|model\/|endpoints\/zdr)/.test(path);
+    const expectedKey = isVercel ? VERCEL_KEY : isRequesty ? REQUESTY_KEY : KEY;
+    expect(catalog || auth === `Bearer ${expectedKey}`, `authorization for ${path}`);
     const body = record(init?.body === undefined ? undefined : JSON.parse(init.body));
     const route = `${method} ${path}`;
+    if (isRequesty) {
+      switch (route) {
+        case 'GET /v1/models':
+          return Promise.resolve(reply({ data: [REQUESTY_ENTRY] }));
+        case 'POST /v1/chat/completions': {
+          expect(body['provider'] === undefined, 'requesty omits OpenRouter provider routing');
+          expect(body['providerOptions'] === undefined, 'requesty omits Vercel providerOptions');
+          const structured = record(body['response_format'])['json_schema'] !== undefined;
+          return Promise.resolve(
+            reply({
+              model: body['model'],
+              choices: [
+                { finish_reason: 'stop', message: { content: structured ? LABEL : 'Synthetic.' } },
+              ],
+              usage: { prompt_tokens: 3, completion_tokens: 2, cost: 0.0001 },
+            }),
+          );
+        }
+        case 'POST /v1/embeddings':
+          return Promise.resolve(
+            reply({
+              model: 'example/serving-requesty-embed',
+              data: [
+                { index: 0, embedding: 'AACAPgAAAD8=' },
+                { index: 1, embedding: 'AACAPwAAAEA=' },
+              ],
+              usage: { prompt_tokens: 6, total_tokens: 6 },
+            }),
+          );
+        default:
+          throw new Error(`unexpected requesty request ${route}`);
+      }
+    }
     if (isVercel) {
       switch (route) {
         case 'GET /v1/credits':
@@ -272,12 +322,13 @@ export async function runProbe(): Promise<number> {
   expect(
     providers()
       .map((info) => info.provider)
-      .join(',') === `${Provider.OPENROUTER},${Provider.VERCEL}`,
+      .join(',') === `${Provider.OPENROUTER},${Provider.VERCEL},${Provider.REQUESTY}`,
     'providers',
   );
 
   const settings = new Settings(Provider.OPENROUTER, CredentialSource.ENVIRONMENT);
   const vercelSettings = new Settings(Provider.VERCEL, CredentialSource.ENVIRONMENT);
+  const requestySettings = new Settings(Provider.REQUESTY, CredentialSource.ENVIRONMENT);
   const round = Settings.fromMapping(settings.toMapping());
   expect(round.credentialSource === 'environment', 'settings mapping');
   await expectCode(
@@ -301,6 +352,7 @@ export async function runProbe(): Promise<number> {
       {
         openrouter: 'example/embedding-model',
         vercel: 'example/vercel-embed-model',
+        requesty: 'example/requesty-embed-model',
       },
       Privacy.STANDARD,
     ),
@@ -313,7 +365,11 @@ export async function runProbe(): Promise<number> {
   const steps: string[] = [];
   const client = new Client(tasks, {
     keyStore,
-    environment: { OPENROUTER_API_KEY: KEY, AI_GATEWAY_API_KEY: VERCEL_KEY },
+    environment: {
+      OPENROUTER_API_KEY: KEY,
+      AI_GATEWAY_API_KEY: VERCEL_KEY,
+      REQUESTY_API_KEY: REQUESTY_KEY,
+    },
     fetch: syntheticFetch(steps),
   });
   expect(client.canSaveKeys, 'canSaveKeys');
@@ -460,6 +516,61 @@ export async function runProbe(): Promise<number> {
     ErrorCode.INVALID_REQUEST,
   );
 
-  expect(steps.length === 27, `request count ${String(steps.length)}`);
+  expect((await client.status(requestySettings)).keyAvailable, 'requesty status');
+  await client.testConnection(requestySettings);
+  const requestyApp = new Settings(Provider.REQUESTY, CredentialSource.APP_KEY);
+  await client.configure(requestyApp, { apiKey: REQUESTY_KEY });
+  expect(stored.get(Provider.REQUESTY) === REQUESTY_KEY, 'configure stores requesty key');
+  const requestySummary = await client.complete(requestySettings, 'summary', messages);
+  expect(
+    requestySummary.provider === Provider.REQUESTY && requestySummary.text === 'Synthetic.',
+    'requesty complete',
+  );
+  const requestyStructured = await client.complete(requestySettings, 'labels', messages, {
+    schema: LABEL_SCHEMA,
+  });
+  expect(
+    record(record(requestyStructured.parsed)['label'])['category'] === 'billing',
+    'requesty structured',
+  );
+  const requestyEmbeddings = await client.embed(requestySettings, 'embed', ['a', 'b'], {
+    dimensions: 2,
+  });
+  expect(
+    requestyEmbeddings.provider === Provider.REQUESTY && requestyEmbeddings.dimensions === 2,
+    'requesty embed',
+  );
+  const requestyInfo = await client.modelInfo(Provider.REQUESTY, 'embed');
+  expect(
+    requestyInfo.provider === Provider.REQUESTY &&
+      requestyInfo.requestKinds.has(RequestKind.EMBEDDING) &&
+      requestyInfo.pricing.prompt === '2e-8' &&
+      !requestyInfo.zdrAvailable,
+    'requesty modelInfo',
+  );
+  const requestyModels = await client.listModels(Provider.REQUESTY, RequestKind.EMBEDDING);
+  expect(
+    requestyModels.length === 1 && requestyModels[0]?.provider === Provider.REQUESTY,
+    'requesty listModels',
+  );
+  const requestyZdr = await client.listModels(Provider.REQUESTY, RequestKind.EMBEDDING, {
+    privacy: Privacy.ZDR,
+  });
+  expect(requestyZdr.length === 0, 'requesty listModels zdr empty');
+  await expectCode(() => client.keyStatus(requestySettings), ErrorCode.INVALID_REQUEST);
+  await expectCode(
+    () => client.rerank(requestySettings, 'rank', { query: 'q', documents: ['a'] }),
+    ErrorCode.INVALID_REQUEST,
+  );
+  expect(
+    steps.filter((step) => step === 'requesty:GET /v1/models (auth)').length === 2,
+    'requesty auth models count',
+  );
+  expect(
+    steps.filter((step) => step === 'requesty:GET /v1/models (public)').length === 2,
+    'requesty public models count',
+  );
+
+  expect(steps.length === 34, `request count ${String(steps.length)}`);
   return steps.length;
 }

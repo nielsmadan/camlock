@@ -4,6 +4,7 @@ import os
 public enum Provider: String, Sendable, Hashable, CaseIterable, Codable {
     case openrouter
     case vercel
+    case requesty
 }
 
 public enum CredentialSource: String, Sendable, Hashable, CaseIterable, Codable {
@@ -102,6 +103,13 @@ private let providerCatalog = [
         envVar: "AI_GATEWAY_API_KEY",
         instructions: "Create an API key on your Vercel AI Gateway API Keys page.",
     ),
+    ProviderInfo(
+        provider: .requesty,
+        label: "Requesty",
+        apiKeyURL: "https://app.requesty.ai/api-keys",
+        envVar: "REQUESTY_API_KEY",
+        instructions: "Create an inference API key on your Requesty API Keys page.",
+    ),
 ]
 
 public func providers() -> [ProviderInfo] {
@@ -116,9 +124,9 @@ public enum ModelLevel: String, Sendable, Hashable, CaseIterable {
 
 func defaultModel(for provider: Provider, level: ModelLevel) -> String {
     switch (provider, level) {
-    case (.openrouter, .small), (.vercel, .small): "openai/gpt-5.6-luna"
-    case (.openrouter, .standard), (.vercel, .standard): "openai/gpt-5.6-terra"
-    case (.openrouter, .large), (.vercel, .large): "openai/gpt-5.6-sol"
+    case (.openrouter, .small), (.vercel, .small), (.requesty, .small): "openai/gpt-5.6-luna"
+    case (.openrouter, .standard), (.vercel, .standard), (.requesty, .standard): "openai/gpt-5.6-terra"
+    case (.openrouter, .large), (.vercel, .large), (.requesty, .large): "openai/gpt-5.6-sol"
     }
 }
 

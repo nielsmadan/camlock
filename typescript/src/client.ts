@@ -30,6 +30,7 @@ import { snapshotCallerJsonValue, type StrictJsonValue } from './internal/json.j
 import { OpenRouter } from './internal/openrouter.js';
 import type { BatchItem, ProviderAdapter, ProviderOperation } from './internal/provider-http.js';
 import { isPlainRecord } from './internal/record.js';
+import { Requesty } from './internal/requesty.js';
 import type { PreparedSchema } from './internal/schema/index.js';
 import { hasLoneSurrogate, isAsciiPrintableNoSpace, isBlank } from './internal/text.js';
 import { Vercel } from './internal/vercel.js';
@@ -418,6 +419,7 @@ export class Client {
     this.#adapters = new Map<Provider, ProviderAdapter>([
       [Provider.OPENROUTER, new OpenRouter({ fetch: fetchFn })],
       [Provider.VERCEL, new Vercel({ fetch: fetchFn })],
+      [Provider.REQUESTY, new Requesty({ fetch: fetchFn })],
     ]);
   }
 
@@ -454,10 +456,11 @@ export class Client {
 
   async keyStatus(settings: Settings, options?: SignalOptions): Promise<KeyStatus> {
     validateSettings(settings);
+    const adapter = this.#requireAdapter(settings.provider, 'keyStatus');
     const signal = validateSignal(field(fields(options), 'signal'));
     throwIfAborted(signal);
     const key = requireKey(await this.#selectedKey(settings, signal), signal);
-    return this.#requireAdapter(settings.provider, 'keyStatus').keyStatus(key, signal);
+    return adapter.keyStatus(key, signal);
   }
 
   async configure(settings: Settings, options?: KeyOptions): Promise<Settings> {
@@ -538,6 +541,9 @@ export class Client {
     const effort = reasoningEffort(field(opts, 'reasoningEffort'));
     const maxTokens = boundedInt(field(opts, 'maxOutputTokens'));
     const model = requireString(registered.resolveModel(settings.provider));
+    if (settings.provider === Provider.REQUESTY && registered.privacy !== Privacy.STANDARD) {
+      throw invalidRequest();
+    }
     const payload = messageSnapshot(messages);
     const prepared = await prepare(field(opts, 'schema'));
     throwIfAborted(signal);
@@ -601,6 +607,9 @@ export class Client {
     const adapter = this.#requireAdapter(settings.provider, 'embed');
     const registered = this.#requireTask(task, false);
     const model = requireString(registered.resolveModel(settings.provider));
+    if (settings.provider === Provider.REQUESTY && registered.privacy !== Privacy.STANDARD) {
+      throw invalidRequest();
+    }
     const opts = fields(options);
     const timeout = validateTimeout(field(opts, 'timeout'), 60);
     const signal = validateSignal(field(opts, 'signal'));

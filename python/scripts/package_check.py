@@ -88,6 +88,7 @@ def main() -> None:
     excluded = {
         "OPENROUTER_API_KEY",
         "AI_GATEWAY_API_KEY",
+        "REQUESTY_API_KEY",
         "PYTHONHOME",
         "PYTHONPATH",
         "MYPYPATH",

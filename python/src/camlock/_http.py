@@ -62,7 +62,8 @@ def _request(
     error_mapper: ErrorMapper,
     payload: dict[str, Any] | None = None,
     params: dict[str, str] | None = None,
-    parse_float: Callable[[str], float] = finite_float,
+    parse_float: Callable[[str], Any] = finite_float,
+    parse_int: Callable[[str], Any] = int,
     is_embedded_error: Callable[[dict[str, Any]], bool] | None = None,
 ) -> tuple[dict[str, Any], int]:
     headers = {"Accept": "application/json", "Accept-Encoding": "identity"}
@@ -110,7 +111,11 @@ def _request(
         error = ErrorCode.NETWORK_ERROR
 
     status = response.status_code if response is not None else None
-    result = read_json_object(body, parse_float=parse_float) if body is not None else None
+    result = (
+        read_json_object(body, parse_float=parse_float, parse_int=parse_int)
+        if body is not None
+        else None
+    )
     if status is None:
         raise CamlockError(error)
     details = result.get("error") if result is not None else None

@@ -107,6 +107,11 @@ func vercelCases(_ section: String) throws -> [JSONObject] {
     return try value.map { try #require($0.objectValue) }
 }
 
+func requestyCases(_ section: String) throws -> [JSONObject] {
+    let value = try #require(fixtureObject(named: "requesty")[section]?.arrayValue)
+    return try value.map { try #require($0.objectValue) }
+}
+
 func merged(_ base: JSONObject, _ extra: JSONObject) -> JSONObject {
     extra.reduce(base) { replacing($0, $1.key, with: $1.value) }
 }

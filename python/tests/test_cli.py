@@ -140,10 +140,50 @@ def test_environment_key_is_verified_only_after_affirmative_input() -> None:
     assert "Create a regular API key on your OpenRouter API Keys page." in output
     assert "Vercel AI Gateway (vercel)" in output
     assert "https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai%2Fapi-keys" in output
+    assert "Requesty (requesty)" in output
+    assert "https://app.requesty.ai/api-keys" in output
     assert _ENV_NAME in prompts[1]
     assert all(_ENV_KEY not in line for line in output + prompts)
     assert store.reads == []
     assert store.writes == []
+
+
+def test_cli_lists_and_configures_requesty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    requesty_env = "REQUESTY_API_KEY"
+    requesty_key = "synthetic-requesty-key"
+    example = runpy.run_path(str(_EXAMPLE))
+    main = cast(_ExampleMain, example["main"])
+    config = tmp_path / "requesty.json"
+    config.write_text(json.dumps(_HOST_CONFIG), encoding="utf-8")
+    environment = {_ENV_NAME: "unused-openrouter-key", requesty_env: requesty_key}
+    seen_urls: list[str] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        seen_urls.append(str(request.url))
+        assert request.headers["Authorization"] == f"Bearer {requesty_key}"
+        return httpx.Response(200, json={"data": []})
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client = Client(
+            example["_TASKS"], key_store=_Store(), environ=environment, http_client=transport
+        )
+        monkeypatch.setattr("sys.stdin", StringIO("requesty\nyes\n"))
+        assert main(["--config", str(config), "configure"], client=client) == 0
+        output = capsys.readouterr().out
+        assert "OpenRouter (openrouter)" in output
+        assert "Vercel AI Gateway (vercel)" in output
+        assert "Requesty (requesty)" in output
+        assert f"Use {requesty_env} and test the connection?" in output
+        assert "Requesty accepted the API key. Connection configured." in output
+        assert main(["--config", str(config), "test"], client=client) == 0
+        assert capsys.readouterr().out == "Requesty accepted the API key.\n"
+        del environment[requesty_env]
+        assert main(["--config", str(config), "status"], client=client) == 0
+        assert f"Set {requesty_env}" in capsys.readouterr().out
+
+    assert seen_urls == ["https://router.requesty.ai/v1/models"] * 2
 
 
 def test_cli_lists_and_configures_vercel(

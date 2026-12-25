@@ -1,7 +1,7 @@
 # Camlock for Python
 
 Camlock is a typed Python 3.11+ library for applications with named model tasks and explicit
-model-provider connections (OpenRouter and Vercel AI Gateway).
+model-provider connections (OpenRouter, Vercel AI Gateway, and Requesty).
 
 ```sh
 python -m pip install camlock
@@ -13,10 +13,14 @@ python -m pip install camlock
 | --- | --- | --- | --- | --- | --- |
 | OpenRouter | `Provider.OPENROUTER` (`"openrouter"`) | `OPENROUTER_API_KEY` | `https://openrouter.ai/settings/keys` | `KeyLimitStatus` | `test_connection`, `key_status`, `complete`, `decide`, `choose`, `embed`, `rerank`, `submit_batch`, `batch_status`, `batch_results`, `cancel_batch`, `delete_batch`, `model_info`, `list_models` |
 | Vercel AI Gateway | `Provider.VERCEL` (`"vercel"`) | `AI_GATEWAY_API_KEY` | `https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai%2Fapi-keys` | `AccountCreditsStatus` | `test_connection`, `key_status`, `complete`, `embed`, `rerank`, `model_info`, `list_models` |
+| Requesty | `Provider.REQUESTY` (`"requesty"`) | `REQUESTY_API_KEY` | `https://app.requesty.ai/api-keys` | — | `test_connection`, `complete`, `embed`, `model_info`, `list_models` |
 
 Calling `decide`, `choose`, or any batch method (`submit_batch`, `batch_status`,
 `batch_results`, `cancel_batch`, `delete_batch`) with `Provider.VERCEL` raises
-`CamlockError` with code `invalid_request`.
+`CamlockError` with code `invalid_request`. Calling `key_status`, `rerank`, `decide`, `choose`,
+or any batch method with `Provider.REQUESTY` raises `CamlockError` with code `invalid_request`.
+On Requesty, `complete` and `embed` support `Privacy.STANDARD` only (`Privacy.NO_TRAINING` and
+`Privacy.ZDR` raise `invalid_request`).
 
 ## Choose a connection
 
@@ -73,9 +77,9 @@ if selected is not None:
     save_app_config({**app_config, "ai_connection": selected.to_mapping()})
 ```
 
-`provider` is `"openrouter"` or `"vercel"`. Saving `environment` opts into the provider's
-environment variable (`OPENROUTER_API_KEY` for OpenRouter, `AI_GATEWAY_API_KEY` for Vercel AI
-Gateway). Camlock reads its current value for each operation. The interactive helper shows
+`provider` is `"openrouter"`, `"vercel"`, or `"requesty"`. Saving `environment` opts into the
+provider's environment variable (`OPENROUTER_API_KEY` for OpenRouter, `AI_GATEWAY_API_KEY` for
+Vercel AI Gateway, `REQUESTY_API_KEY` for Requesty). Camlock reads its current value for each operation. The interactive helper shows
 where to get a key and asks for confirmation before sending an environment key. A canceled
 setup returns `None`.
 
@@ -96,7 +100,7 @@ Windows credential lookup depend on the keyring 25.7 backend interface.
 ## Run a named task
 
 With the environment selection above and `OPENROUTER_API_KEY` (or `AI_GATEWAY_API_KEY` for
-`vercel`) set in the host process, this example checks available credentials and sends one
+`vercel`, `REQUESTY_API_KEY` for `requesty`) set in the host process, this example checks available credentials and sends one
 synthetic prompt using the `settings` loaded above. `status()` is local.
 `test_connection()` checks key acceptance with the selected provider without running
 a completion.
@@ -114,7 +118,7 @@ if settings is not None and client.status(settings).key_available:
 ```
 
 Tasks can use a model [size](https://github.com/nielsmadan/camlock/blob/main/spec/README.md#model-selection) or a concrete ID
-such as `Task("label", {Provider.OPENROUTER: "openai/gpt-5.6-terra", Provider.VERCEL: "openai/gpt-5.6-terra"})`.
+such as `Task("label", {Provider.OPENROUTER: "openai/gpt-5.6-terra", Provider.VERCEL: "openai/gpt-5.6-terra", Provider.REQUESTY: "openai/gpt-5.6-terra"})`.
 Sizes are for `complete()` and `submit_batch()` only; `decide()`, `choose()`, `embed()`
 and `rerank()` need a concrete ID and raise `invalid_task` for a size.
 `Completion.model` is the model ID returned by the provider. For structured output,
@@ -125,7 +129,9 @@ for every object, including objects nested in arrays. Camlock forwards the
 schema as supplied. The CLI example includes a nested schema.
 
 Pass `reasoning_effort=ReasoningEffort.HIGH`, or its string value `"high"`, to
-`complete()` to set how much the model reasons. The levels run from `none`
+`complete()` to set how much the model reasons (OpenRouter and Vercel AI Gateway
+send `reasoning.effort`; Requesty sends top-level `reasoning_effort`, mapping
+`minimal` to `"min"`). The levels run from `none`
 through `minimal`, `low`, `medium`, `high`, and `xhigh` to `max`.
 Pass `max_output_tokens` to cap the tokens the model spends on reasoning and
 the answer together. A completion that reaches the cap raises
@@ -154,7 +160,7 @@ structured JSON output. Applications can check this flag before making requests.
 ## Run batch completions (OpenRouter)
 
 Batch operations are supported on OpenRouter only; calling them with `Provider.VERCEL`
-raises `invalid_request`. `submit_batch` sends many completion requests as one asynchronous
+or `Provider.REQUESTY` raises `invalid_request`. `submit_batch` sends many completion requests as one asynchronous
 batch job at OpenRouter's batch pricing. Each `BatchRequest` has a unique `id` and its
 own messages; `reasoning_effort` and `max_output_tokens` can be set per item
 or once for the whole call, with the item value winning. Tasks may use a model
@@ -231,7 +237,8 @@ provider.
 ## Check the key's budget
 
 `client.key_status(settings)` uses the selected key and returns a `KeyStatus` tagged union:
-`KeyLimitStatus | AccountCreditsStatus`.
+`KeyLimitStatus | AccountCreditsStatus`. Requesty does not support `key_status` and raises
+`invalid_request`.
 
 - `KeyLimitStatus` (`kind == "key_limit"`, returned for OpenRouter): reports the key's `limit`,
   `remaining` budget under that limit, `usage` in US dollars, plus `limit_reset` and `expires_at`
@@ -264,7 +271,9 @@ unless your account's privacy settings are "ZDR only". `Privacy.NO_TRAINING`
 excludes providers that may store data (`provider.data_collection: "deny"` on OpenRouter;
 `providerOptions.gateway.disallowPromptTraining: true` on Vercel AI Gateway), and the default
 `Privacy.STANDARD` uses the account's routing settings. Task privacy adds to any privacy
-settings on your account.
+settings on your account. On Requesty, only `Privacy.STANDARD` is supported; `Privacy.NO_TRAINING`
+and `Privacy.ZDR` on Requesty `complete` and `embed` raise `invalid_request` before schema
+preparation, key lookup, or network access.
 
 ```python
 from camlock import Client, ModelLevel, Privacy, Task
@@ -281,8 +290,8 @@ finds no endpoint that meets the data policy, Camlock raises
 
 ## Look up models
 
-`model_info` and `list_models` read the provider's public catalog (`Provider.OPENROUTER` or
-`Provider.VERCEL`). They take a `Provider` instead of settings, send no API key, and work
+`model_info` and `list_models` read the provider's public catalog (`Provider.OPENROUTER`,
+`Provider.VERCEL`, or `Provider.REQUESTY`). They take a `Provider` instead of settings, send no API key, and work
 before setup. `model_info` resolves a registered task's model, sizes included, and returns a
 `ModelInfo`.
 
@@ -303,7 +312,7 @@ print([model.model for model in private_embedders])
 `request_kinds`, whether the model serves strict JSON Schema output, and
 whether it has a strict zero-data-retention endpoint. `pricing` holds
 `Decimal` US dollar prices per prompt and completion token, per request, and
-per cached input token read and written (`request` is `None` on Vercel AI Gateway).
+per cached input token read and written (`request` is `None` on Vercel AI Gateway and Requesty).
 A missing or malformed field is `None` (or empty or false).
 
 On OpenRouter, prices are model-level and exclude tiered pricing and variant
@@ -323,13 +332,22 @@ On Vercel AI Gateway, `model_info` and `list_models` read public `GET /v1/models
 (one request) and report `zdr_available` as `False` and `structured_output`
 regardless of task privacy. `list_models(Provider.VERCEL, ..., privacy=Privacy.ZDR)`
 returns `()` without sending a network request, and `privacy=Privacy.NO_TRAINING`
-raises `invalid_request` before any network request. Neither provider's catalog
-results are cached by Camlock.
+raises `invalid_request` before any network request.
+
+On Requesty, `model_info` and `list_models` read public `GET /v1/models` (one
+request), ignore task privacy in `model_info`, map `api` (`"chat"` to
+`completion`, `"embedding"` to `embedding`), read `context_window` and the tier in
+`pricing` with `prompt_tokens_threshold == 0` (from decimal strings or finite
+nonnegative numbers), report `zdr_available` as `False`, and report
+`structured_output` regardless of task privacy. `list_models(Provider.REQUESTY,
+..., privacy=Privacy.ZDR)` returns `()` without sending a network request, and
+`privacy=Privacy.NO_TRAINING` raises `invalid_request` before any network
+request. None of the providers' catalog results are cached by Camlock.
 
 ## Ask binary questions (OpenRouter)
 
-`decide` is supported on OpenRouter only; calling it with `Provider.VERCEL` raises
-`invalid_request`. Register a concrete OpenRouter Decisions model; a size raises `invalid_task`.
+`decide` is supported on OpenRouter only; calling it with `Provider.VERCEL` or
+`Provider.REQUESTY` raises `invalid_request`. Register a concrete OpenRouter Decisions model; a size raises `invalid_task`.
 Call `decide` with your selected connection, the text to evaluate, and a mapping
 from question names to instructions. [OpenRouter Decisions model catalog](https://openrouter.ai/api/v1/models?output_modalities=decisions)
 
@@ -357,8 +375,8 @@ serving provider.
 
 ## Pick one option (OpenRouter)
 
-`choose` is supported on OpenRouter only; calling it with `Provider.VERCEL` raises
-`invalid_request`. It asks a Decisions model to pick one of at least two options. Register a
+`choose` is supported on OpenRouter only; calling it with `Provider.VERCEL` or
+`Provider.REQUESTY` raises `invalid_request`. It asks a Decisions model to pick one of at least two options. Register a
 concrete Decisions model, then pass the text, instructions, and a mapping from
 option names to descriptions.
 
@@ -409,7 +427,8 @@ the configured provider and the serving model provider.
 
 ## Rerank candidates
 
-`rerank` orders documents by relevance to a query. Register a concrete reranking
+`rerank` is supported on OpenRouter and Vercel AI Gateway (calling `rerank` with
+`Provider.REQUESTY` raises `invalid_request`); it orders documents by relevance to a query. Register a concrete reranking
 model ID; a size raises `invalid_task`.
 
 ```python

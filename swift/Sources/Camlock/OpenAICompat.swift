@@ -236,7 +236,19 @@ func rankedDocuments(_ value: JSONValue?, count: Int, limit: Int, status: Int) t
 }
 
 func price(_ value: JSONValue?) -> Decimal? {
-    guard let text = value?.stringValue, let lexeme = PriceLexeme(text) else {
+    value?.stringValue.flatMap(parsePriceLexeme)
+}
+
+func numericOrStringPrice(_ value: JSONValue?) -> Decimal? {
+    switch value {
+    case let .string(text)?: parsePriceLexeme(text)
+    case let .number(number)?: parsePriceLexeme(number.lexeme)
+    default: nil
+    }
+}
+
+private func parsePriceLexeme(_ text: String) -> Decimal? {
+    guard let lexeme = PriceLexeme(text) else {
         return nil
     }
     let significant = lexeme.digits.drop { $0 == UInt8(ascii: "0") }

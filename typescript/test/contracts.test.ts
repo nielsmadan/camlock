@@ -254,6 +254,7 @@ describe('Task', () => {
     expect(codeOf(() => new Task('t', { openrouter: ' ' }))).toBe('invalid_task');
     expect(codeOf(() => new Task('t', { openrouter: undefined } as never))).toBe('invalid_task');
     expect(codeOf(() => new Task('t', { vercel: undefined } as never))).toBe('invalid_task');
+    expect(codeOf(() => new Task('t', { requesty: undefined } as never))).toBe('invalid_task');
     expect(codeOf(() => new Task('t', { other: 'x/y' } as never))).toBe('invalid_task');
     expect(codeOf(() => new Task('t', 'huge' as never))).toBe('invalid_task');
     expect(codeOf(() => new Task('t', [] as never))).toBe('invalid_task');
@@ -265,6 +266,7 @@ describe('Task', () => {
     source.openrouter = 'c/d';
     expect(task.resolveModel(Provider.OPENROUTER)).toBe('a/b');
     expect(codeOf(() => task.resolveModel(Provider.VERCEL))).toBe('invalid_task');
+    expect(codeOf(() => task.resolveModel(Provider.REQUESTY))).toBe('invalid_task');
     expect(Object.isFrozen(task.model)).toBe(true);
     expect(task.privacy).toBe(Privacy.STANDARD);
   });
@@ -273,6 +275,13 @@ describe('Task', () => {
     const task = new Task('t', { vercel: 'example/vercel-model' });
     expect(task.resolveModel(Provider.VERCEL)).toBe('example/vercel-model');
     expect(codeOf(() => task.resolveModel(Provider.OPENROUTER))).toBe('invalid_task');
+  });
+
+  it('accepts a single-provider requesty pinned map', () => {
+    const task = new Task('t', { requesty: 'example/requesty-model' });
+    expect(task.resolveModel(Provider.REQUESTY)).toBe('example/requesty-model');
+    expect(codeOf(() => task.resolveModel(Provider.OPENROUTER))).toBe('invalid_task');
+    expect(codeOf(() => task.resolveModel(Provider.VERCEL))).toBe('invalid_task');
   });
 
   it('rejects unknown providers on resolve', () => {
@@ -295,7 +304,7 @@ describe('client task registry', () => {
 });
 
 describe('providers', () => {
-  it('lists OpenRouter and Vercel AI Gateway', () => {
+  it('lists OpenRouter, Vercel AI Gateway and Requesty', () => {
     expect(providers()).toEqual([
       {
         provider: 'openrouter',
@@ -310,6 +319,13 @@ describe('providers', () => {
         apiKeyUrl: 'https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai%2Fapi-keys',
         envVar: 'AI_GATEWAY_API_KEY',
         instructions: 'Create an API key on your Vercel AI Gateway API Keys page.',
+      },
+      {
+        provider: 'requesty',
+        label: 'Requesty',
+        apiKeyUrl: 'https://app.requesty.ai/api-keys',
+        envVar: 'REQUESTY_API_KEY',
+        instructions: 'Create an inference API key on your Requesty API Keys page.',
       },
     ]);
   });

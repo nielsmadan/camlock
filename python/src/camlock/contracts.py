@@ -11,6 +11,7 @@ from .errors import CamlockError, ErrorCode
 class Provider(StrEnum):
     OPENROUTER = "openrouter"
     VERCEL = "vercel"
+    REQUESTY = "requesty"
 
 
 class CredentialSource(StrEnum):
@@ -74,6 +75,13 @@ _PROVIDERS = (
         env_var="AI_GATEWAY_API_KEY",
         instructions="Create an API key on your Vercel AI Gateway API Keys page.",
     ),
+    ProviderInfo(
+        provider=Provider.REQUESTY,
+        label="Requesty",
+        api_key_url="https://app.requesty.ai/api-keys",
+        env_var="REQUESTY_API_KEY",
+        instructions="Create an inference API key on your Requesty API Keys page.",
+    ),
 )
 
 
@@ -96,6 +104,9 @@ _DEFAULT_MODELS = MappingProxyType(
         (Provider.VERCEL, ModelLevel.SMALL): "openai/gpt-5.6-luna",
         (Provider.VERCEL, ModelLevel.STANDARD): "openai/gpt-5.6-terra",
         (Provider.VERCEL, ModelLevel.LARGE): "openai/gpt-5.6-sol",
+        (Provider.REQUESTY, ModelLevel.SMALL): "openai/gpt-5.6-luna",
+        (Provider.REQUESTY, ModelLevel.STANDARD): "openai/gpt-5.6-terra",
+        (Provider.REQUESTY, ModelLevel.LARGE): "openai/gpt-5.6-sol",
     }
 )
 

@@ -6,7 +6,7 @@ use crate::contracts::{
     BatchJob, BatchRequest, BatchResultsOptions, BatchResultsPage, Choice, ChoiceOption,
     ChooseOptions, CompleteOptions, Completion, ConnectionStatus, CredentialSource, DecideOptions,
     Decision, EmbedOptions, Embeddings, KeyStatus, ListModelsOptions, Message, ModelInfo,
-    ModelPolicy, Provider, Ranking, RequestKind, RerankOptions, Schema, Settings,
+    ModelPolicy, Privacy, Provider, Ranking, RequestKind, RerankOptions, Schema, Settings,
     SubmitBatchOptions, Task, providers,
 };
 use crate::error::{CamlockError, ErrorCode, Result};
@@ -14,6 +14,7 @@ use crate::internal::http::{self, ProviderCall};
 use crate::internal::is_blank;
 use crate::internal::openrouter;
 use crate::internal::openrouter::batch::BatchItem;
+use crate::internal::requesty;
 use crate::internal::schema::{PreparedSchema, prepare_schema};
 use crate::internal::vercel;
 use crate::store::KeyStore;
@@ -104,6 +105,7 @@ impl Client {
     }
 
     pub fn key_status(&self, settings: &Settings) -> Result<KeyStatus> {
+        require_operation(settings.provider, Operation::KeyStatus)?;
         let selected = self.selected_key(*settings)?;
         let key = require_key(selected.as_deref())?;
         match settings.provider {
@@ -111,6 +113,7 @@ impl Client {
                 openrouter::operations::key_status(self.transport.as_ref(), key)
             }
             Provider::Vercel => vercel::operations::key_status(self.transport.as_ref(), key),
+            Provider::Requesty => Err(CamlockError::new(ErrorCode::InvalidRequest)),
         }
     }
 
@@ -147,6 +150,9 @@ impl Client {
             Provider::Vercel => {
                 vercel::catalog::model_info(self.transport.as_ref(), &model, timeout)
             }
+            Provider::Requesty => {
+                requesty::catalog::model_info(self.transport.as_ref(), &model, timeout)
+            }
         }
     }
 
@@ -171,6 +177,12 @@ impl Client {
                 options.privacy,
                 timeout,
             ),
+            Provider::Requesty => requesty::catalog::list_models(
+                self.transport.as_ref(),
+                kind,
+                options.privacy,
+                timeout,
+            ),
         }
     }
 
@@ -186,6 +198,7 @@ impl Client {
         let timeout = validate_timeout(options.timeout, http::COMPLETE_TIMEOUT)?;
         let max_tokens = validate_positive_u64(options.max_output_tokens)?;
         let model = registered.resolve_model(settings.provider)?;
+        require_privacy(settings.provider, registered.privacy())?;
         validate_messages(messages)?;
         let prepared = prepare_optional_schema(options.schema.as_ref())?;
         let selected = self.selected_key(*settings)?;
@@ -213,6 +226,14 @@ impl Client {
                 options.reasoning_effort,
                 max_tokens,
             ),
+            Provider::Requesty => requesty::operations::complete(
+                self.transport.as_ref(),
+                &call,
+                messages,
+                prepared.as_ref(),
+                options.reasoning_effort,
+                max_tokens,
+            ),
         }
     }
 
@@ -225,7 +246,7 @@ impl Client {
         questions: &BTreeMap<String, String>,
         options: DecideOptions,
     ) -> Result<Decision> {
-        ensure_openrouter(settings.provider)?;
+        require_operation(settings.provider, Operation::Decide)?;
         let registered = self.require_task(task, false)?;
         let timeout = validate_timeout(options.timeout, http::DECIDE_TIMEOUT)?;
         let model = registered.resolve_model(settings.provider)?;
@@ -251,7 +272,7 @@ impl Client {
         options: &[ChoiceOption],
         call_options: ChooseOptions,
     ) -> Result<Choice> {
-        ensure_openrouter(settings.provider)?;
+        require_operation(settings.provider, Operation::Choose)?;
         let registered = self.require_task(task, false)?;
         let timeout = validate_timeout(call_options.timeout, http::CHOOSE_TIMEOUT)?;
         let model = registered.resolve_model(settings.provider)?;
@@ -277,8 +298,9 @@ impl Client {
         options: EmbedOptions,
     ) -> Result<Embeddings> {
         let registered = self.require_task(task, false)?;
-        let timeout = validate_timeout(options.timeout, http::EMBED_TIMEOUT)?;
         let model = registered.resolve_model(settings.provider)?;
+        require_privacy(settings.provider, registered.privacy())?;
+        let timeout = validate_timeout(options.timeout, http::EMBED_TIMEOUT)?;
         validate_nonempty_texts(texts)?;
         validate_embedding_dimensions(options.dimensions)?;
         if let Some(input_type) = options.input_type.as_deref() {
@@ -307,6 +329,13 @@ impl Client {
                 options.dimensions,
                 options.input_type.as_deref(),
             ),
+            Provider::Requesty => requesty::operations::embed(
+                self.transport.as_ref(),
+                &call,
+                texts,
+                options.dimensions,
+                options.input_type.as_deref(),
+            ),
         }
     }
 
@@ -319,6 +348,7 @@ impl Client {
         documents: &[String],
         options: RerankOptions,
     ) -> Result<Ranking> {
+        require_operation(settings.provider, Operation::Rerank)?;
         let registered = self.require_task(task, false)?;
         let timeout = validate_timeout(options.timeout, http::RERANK_TIMEOUT)?;
         let model = registered.resolve_model(settings.provider)?;
@@ -348,6 +378,7 @@ impl Client {
                 documents,
                 options.top_n,
             ),
+            Provider::Requesty => Err(CamlockError::new(ErrorCode::InvalidRequest)),
         }
     }
 
@@ -359,7 +390,7 @@ impl Client {
         requests: &[BatchRequest],
         options: SubmitBatchOptions,
     ) -> Result<BatchJob> {
-        ensure_openrouter(settings.provider)?;
+        require_operation(settings.provider, Operation::SubmitBatch)?;
         let registered = self.require_task(task, true)?;
         let timeout = validate_timeout(options.timeout, http::SUBMIT_BATCH_TIMEOUT)?;
         let default_max_tokens = validate_positive_u64(options.max_output_tokens)?;
@@ -385,7 +416,7 @@ impl Client {
         batch_id: &str,
         timeout: Option<Duration>,
     ) -> Result<BatchJob> {
-        ensure_openrouter(settings.provider)?;
+        require_operation(settings.provider, Operation::BatchStatus)?;
         let (key, timeout) =
             self.batch_call_args(*settings, batch_id, timeout, http::BATCH_STATUS_TIMEOUT)?;
         openrouter::batch::batch_status(self.transport.as_ref(), &key, batch_id, timeout)
@@ -398,7 +429,7 @@ impl Client {
         batch_id: &str,
         options: BatchResultsOptions,
     ) -> Result<BatchResultsPage> {
-        ensure_openrouter(settings.provider)?;
+        require_operation(settings.provider, Operation::BatchResults)?;
         openrouter::batch::validate_batch_id(batch_id)?;
         let timeout = validate_timeout(options.timeout, http::BATCH_RESULTS_TIMEOUT)?;
         if let Some(cursor) = options.cursor.as_deref() {
@@ -425,7 +456,7 @@ impl Client {
         batch_id: &str,
         timeout: Option<Duration>,
     ) -> Result<BatchJob> {
-        ensure_openrouter(settings.provider)?;
+        require_operation(settings.provider, Operation::CancelBatch)?;
         let (key, timeout) =
             self.batch_call_args(*settings, batch_id, timeout, http::CANCEL_BATCH_TIMEOUT)?;
         openrouter::batch::cancel_batch(self.transport.as_ref(), &key, batch_id, timeout)
@@ -437,7 +468,7 @@ impl Client {
         batch_id: &str,
         timeout: Option<Duration>,
     ) -> Result<()> {
-        ensure_openrouter(settings.provider)?;
+        require_operation(settings.provider, Operation::DeleteBatch)?;
         let (key, timeout) =
             self.batch_call_args(*settings, batch_id, timeout, http::DELETE_BATCH_TIMEOUT)?;
         openrouter::batch::delete_batch(self.transport.as_ref(), &key, batch_id, timeout)
@@ -449,6 +480,9 @@ impl Client {
                 openrouter::operations::verify_key(self.transport.as_ref(), api_key)
             }
             Provider::Vercel => vercel::operations::verify_key(self.transport.as_ref(), api_key),
+            Provider::Requesty => {
+                requesty::operations::verify_key(self.transport.as_ref(), api_key)
+            }
         }
     }
 
@@ -502,11 +536,37 @@ impl Client {
     }
 }
 
-const fn ensure_openrouter(provider: Provider) -> Result<()> {
-    match provider {
-        Provider::OpenRouter => Ok(()),
-        Provider::Vercel => Err(CamlockError::new(ErrorCode::InvalidRequest)),
+#[derive(Clone, Copy)]
+enum Operation {
+    KeyStatus,
+    Decide,
+    Choose,
+    Rerank,
+    SubmitBatch,
+    BatchStatus,
+    BatchResults,
+    CancelBatch,
+    DeleteBatch,
+}
+
+const fn require_operation(provider: Provider, operation: Operation) -> Result<()> {
+    let supported = match provider {
+        Provider::OpenRouter => true,
+        Provider::Vercel => matches!(operation, Operation::KeyStatus | Operation::Rerank),
+        Provider::Requesty => false,
+    };
+    if supported {
+        Ok(())
+    } else {
+        Err(CamlockError::new(ErrorCode::InvalidRequest))
     }
+}
+
+const fn require_privacy(provider: Provider, privacy: Privacy) -> Result<()> {
+    if matches!(provider, Provider::Requesty) && !matches!(privacy, Privacy::Standard) {
+        return Err(CamlockError::new(ErrorCode::InvalidRequest));
+    }
+    Ok(())
 }
 
 fn default_env_lookup(name: &str) -> Option<String> {

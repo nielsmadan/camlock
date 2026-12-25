@@ -31,7 +31,7 @@ description = "Named model tasks and explicit model-provider connections for app
 readme = "README.md"
 license = "MIT"
 repository = "https://github.com/nielsmadan/camlock"
-keywords = ["openrouter", "vercel", "llm", "ai", "json-schema"]
+keywords = ["openrouter", "vercel", "requesty", "llm", "json-schema"]
 categories = ["api-bindings", "web-programming::http-client"]
 include = ["LICENSE", "README.md", "Cargo.toml", "src/**"]
 

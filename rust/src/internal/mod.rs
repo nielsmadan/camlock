@@ -3,6 +3,7 @@ pub(crate) mod http;
 pub(crate) mod json;
 pub(crate) mod openai_compat;
 pub(crate) mod openrouter;
+pub(crate) mod requesty;
 pub(crate) mod schema;
 pub(crate) mod vercel;
 

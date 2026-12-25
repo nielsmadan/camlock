@@ -127,7 +127,7 @@ def test_native_keyring_is_namespaced_by_app_and_provider(monkeypatch: pytest.Mo
     assert {username for _, username in backend.passwords} == {"openrouter"}
 
 
-def test_two_providers_coexist_in_windows_keyring(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_three_providers_coexist_in_windows_keyring(monkeypatch: pytest.MonkeyPatch) -> None:
     backend = WinVaultKeyring()
     _mock_keyring(monkeypatch, backend)
     legacy_target = f"camlock:{sha256(b'example.app').hexdigest()}"
@@ -135,10 +135,16 @@ def test_two_providers_coexist_in_windows_keyring(monkeypatch: pytest.MonkeyPatc
     store = KeyringStore("example.app")
 
     store.set_key(Provider.VERCEL, "vercel-synthetic-key")
+    store.set_key(Provider.REQUESTY, "requesty-synthetic-key")
 
     assert store.get_key(Provider.OPENROUTER) == "openrouter-synthetic-key"
     assert store.get_key(Provider.VERCEL) == "vercel-synthetic-key"
-    assert set(backend.credentials) == {legacy_target, f"{legacy_target}:vercel"}
+    assert store.get_key(Provider.REQUESTY) == "requesty-synthetic-key"
+    assert set(backend.credentials) == {
+        legacy_target,
+        f"{legacy_target}:vercel",
+        f"{legacy_target}:requesty",
+    }
 
 
 def test_windows_primary_for_another_username_stays_unavailable(

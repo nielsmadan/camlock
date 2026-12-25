@@ -657,15 +657,29 @@ struct ClientTests {
     }
 
     @Test func crossProviderEnvironmentAndStoreIsolation() async throws {
+        let vcEnv = ConnectionSettings(provider: .vercel, credentialSource: .environment)
+        let rqEnv = ConnectionSettings(provider: .requesty, credentialSource: .environment)
         let orOnly = try Client(
             tasks: standardTasks(),
             environment: ["OPENROUTER_API_KEY": "or-env"],
             transport: MockTransport.rejecting(),
         )
         #expect(try orOnly.status(for: envSettings).keyAvailable)
-        let vcEnv = ConnectionSettings(provider: .vercel, credentialSource: .environment)
         #expect(try !orOnly.status(for: vcEnv).keyAvailable)
+        #expect(try !orOnly.status(for: rqEnv).keyAvailable)
         await expectFailure(failing(.missingKey), "vercel missing") { try await orOnly.testConnection(vcEnv) }
+        await expectFailure(failing(.missingKey), "requesty missing") { try await orOnly.testConnection(rqEnv) }
+
+        let rqOnly = try Client(
+            tasks: standardTasks(),
+            environment: ["REQUESTY_API_KEY": "rq-env"],
+            transport: MockTransport.rejecting(),
+        )
+        #expect(try rqOnly.status(for: rqEnv).keyAvailable)
+        #expect(try !rqOnly.status(for: envSettings).keyAvailable)
+        #expect(try !rqOnly.status(for: vcEnv).keyAvailable)
+        await expectFailure(failing(.missingKey), "or missing for rq") { try await rqOnly.testConnection(envSettings) }
+        await expectFailure(failing(.missingKey), "vc missing for rq") { try await rqOnly.testConnection(vcEnv) }
 
         let vcOnly = try Client(
             tasks: standardTasks(),
@@ -674,31 +688,50 @@ struct ClientTests {
         )
         #expect(try vcOnly.status(for: vcEnv).keyAvailable)
         #expect(try !vcOnly.status(for: envSettings).keyAvailable)
+        #expect(try !vcOnly.status(for: rqEnv).keyAvailable)
         await expectFailure(failing(.missingKey), "or missing") { try await vcOnly.testConnection(envSettings) }
+        await expectFailure(failing(.missingKey), "rq missing") { try await vcOnly.testConnection(rqEnv) }
 
         let transport = MockTransport { request in
-            if request.url.host == "ai-gateway.vercel.sh" {
+            switch request.url.host {
+            case "ai-gateway.vercel.sh":
                 #expect(request.url.path == "/v1/credits")
                 #expect(request.headers["Authorization"] == "Bearer vc-env")
                 return HTTPResponse(statusCode: 200, body: Data(#"{"balance":"4.0","total_used":"1.0"}"#.utf8))
+            case "router.requesty.ai":
+                #expect(request.url.path == "/v1/models")
+                #expect(request.headers["Authorization"] == "Bearer rq-env")
+                return HTTPResponse(statusCode: 200, body: Data(#"{"data":[]}"#.utf8))
+            default:
+                #expect(request.url.host == "openrouter.ai")
+                #expect(request.url.path == "/api/v1/key")
+                #expect(request.headers["Authorization"] == "Bearer or-env")
+                return acceptedKey
             }
-            #expect(request.url.host == "openrouter.ai")
-            #expect(request.url.path == "/api/v1/key")
-            #expect(request.headers["Authorization"] == "Bearer or-env")
-            return acceptedKey
         }
-        let both = try Client(
+        let all = try Client(
             tasks: standardTasks(),
-            environment: ["OPENROUTER_API_KEY": "or-env", "AI_GATEWAY_API_KEY": "vc-env"],
+            environment: [
+                "OPENROUTER_API_KEY": "or-env", "AI_GATEWAY_API_KEY": "vc-env", "REQUESTY_API_KEY": "rq-env",
+            ],
             transport: transport,
         )
-        try await both.testConnection(envSettings)
-        try await both.testConnection(vcEnv)
-        #expect(transport.requests.count == 2)
+        try await all.testConnection(envSettings)
+        try await all.testConnection(vcEnv)
+        try await all.testConnection(rqEnv)
+        #expect(transport.requests.count == 3)
+    }
 
+    @Test func crossProviderStoreAndTaskIsolation() async throws {
         let store = InMemoryKeyStore([.openrouter: "or-app"])
         let vcApp = ConnectionSettings(provider: .vercel, credentialSource: .appKey)
+        let rqApp = ConnectionSettings(provider: .requesty, credentialSource: .appKey)
         let configureTransport = MockTransport { request in
+            if request.url.host == "router.requesty.ai" {
+                #expect(request.url.absoluteString == "https://router.requesty.ai/v1/models")
+                #expect(request.headers["Authorization"] == "Bearer rq-app")
+                return HTTPResponse(statusCode: 200, body: Data(#"{"data":[]}"#.utf8))
+            }
             #expect(request.url.absoluteString == "https://ai-gateway.vercel.sh/v1/credits")
             #expect(request.headers["Authorization"] == "Bearer vc-app")
             return HTTPResponse(statusCode: 200, body: Data(#"{"balance":10}"#.utf8))
@@ -707,8 +740,10 @@ struct ClientTests {
             tasks: standardTasks(), keyStore: store, environment: [:], transport: configureTransport,
         )
         #expect(try await storeClient.configure(vcApp, apiKey: "vc-app") == vcApp)
+        #expect(try await storeClient.configure(rqApp, apiKey: "rq-app") == rqApp)
         #expect(try store.getKey(for: .openrouter) == "or-app")
         #expect(try store.getKey(for: .vercel) == "vc-app")
+        #expect(try store.getKey(for: .requesty) == "rq-app")
 
         let rejectingStore = RecordingStore(failing: true)
         let pinned = try Client(
@@ -726,7 +761,40 @@ struct ClientTests {
         await expectFailure(failing(.invalidTask), "vc modelInfo") {
             try await pinned.modelInfo(provider: .vercel, task: "labels")
         }
+        await expectFailure(failing(.invalidTask), "rq complete") {
+            try await pinned.complete(rqApp, task: "labels", messages: syntheticMessages)
+        }
+        await expectFailure(failing(.invalidTask), "rq embed") {
+            try await pinned.embed(rqApp, task: "labels", texts: ["t"])
+        }
+        await expectFailure(failing(.invalidTask), "rq modelInfo") {
+            try await pinned.modelInfo(provider: .requesty, task: "labels")
+        }
         #expect(rejectingStore.actions.isEmpty)
+    }
+
+    @Test func requestyPrivacyRejectedBeforeSchemaAndKeyLookup() async throws {
+        let store = RecordingStore(failing: true)
+        let transport = MockTransport.rejecting()
+        let rqApp = ConnectionSettings(provider: .requesty, credentialSource: .appKey)
+        let tasks = try [
+            ModelTask(name: "deny", model: .level(.small), privacy: .noTraining),
+            ModelTask(name: "zdr", model: .level(.small), privacy: .zdr),
+            ModelTask(name: "deny_embed", model: .models([.requesty: pinnedModel]), privacy: .noTraining),
+            ModelTask(name: "zdr_embed", model: .models([.requesty: pinnedModel]), privacy: .zdr),
+        ]
+        let client = try Client(tasks: tasks, keyStore: store, environment: [:], transport: transport)
+        for name in ["deny", "zdr"] {
+            await expectFailure(failing(.invalidRequest), "complete \(name)") {
+                try await client.complete(rqApp, task: name, messages: syntheticMessages, schema: ["type": "array"])
+            }
+        }
+        for name in ["deny_embed", "zdr_embed"] {
+            await expectFailure(failing(.invalidRequest), "embed \(name)") {
+                try await client.embed(rqApp, task: name, texts: ["t"])
+            }
+        }
+        #expect(store.actions.isEmpty && transport.requests.isEmpty)
     }
 
     @Test func vercelPrivacyOptionsReachEmbedAndRerank() async throws {
@@ -770,6 +838,15 @@ struct ClientTests {
             let client = try Client(transport: ThrowingTransport(error: CamlockError(.timeout, statusCode: status)))
             await expectFailure(CamlockError(.providerError, statusCode: status), "vercel \(status)") {
                 try await client.listModels(provider: .vercel, kind: .completion)
+            }
+        }
+    }
+
+    @Test func requestyAnonymousCatalogErrorsRemapped() async throws {
+        for status in [401, 402, 403] {
+            let client = try Client(transport: ThrowingTransport(error: CamlockError(.timeout, statusCode: status)))
+            await expectFailure(CamlockError(.providerError, statusCode: status), "requesty \(status)") {
+                try await client.listModels(provider: .requesty, kind: .completion)
             }
         }
     }

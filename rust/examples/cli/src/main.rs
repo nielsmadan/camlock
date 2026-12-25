@@ -814,6 +814,7 @@ fn example_tasks() -> Result<Vec<Task>, CamlockError> {
     let mut label_models = BTreeMap::new();
     label_models.insert(Provider::OpenRouter, "openai/gpt-5.6-terra".to_owned());
     label_models.insert(Provider::Vercel, "openai/gpt-5.6-terra".to_owned());
+    label_models.insert(Provider::Requesty, "openai/gpt-5.6-terra".to_owned());
     Ok(vec![
         Task::new("summary", ModelPolicy::Level(ModelLevel::Small))?,
         Task::new("label", ModelPolicy::Models(label_models))?,
@@ -1330,6 +1331,7 @@ mod tests {
         for (provider, env_name) in [
             ("openrouter", "OPENROUTER_API_KEY"),
             ("vercel", "AI_GATEWAY_API_KEY"),
+            ("requesty", "REQUESTY_API_KEY"),
         ] {
             let dir = TempDir::new().unwrap();
             let config = dir.path().join("example.json");
@@ -1422,6 +1424,75 @@ mod tests {
             vec![
                 (HttpMethod::Get, "/v1/credits".to_owned()),
                 (HttpMethod::Get, "/v1/credits".to_owned()),
+                (HttpMethod::Post, "/v1/chat/completions".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn requesty_configure_status_test_and_complete_use_provider_label_and_task_model() {
+        let dir = TempDir::new().unwrap();
+        let config = dir.path().join("example.json");
+        let label_payload = json!({"label": {"category": "billing", "reason": "Two charges"}});
+        let label_json = serde_json::to_string(&label_payload).unwrap();
+        let requests = Arc::new(Mutex::new(Vec::<(HttpMethod, String)>::new()));
+        let req_log = Arc::clone(&requests);
+
+        let client = make_client_for_env(
+            "REQUESTY_API_KEY",
+            Arc::new(Mutex::new(Some(ENV_KEY.to_owned()))),
+            None,
+            move |req| {
+                let path = req
+                    .url
+                    .strip_prefix("https://router.requesty.ai")
+                    .unwrap_or(&req.url)
+                    .to_owned();
+                req_log.lock().unwrap().push((req.method, path));
+                if req.method == HttpMethod::Get {
+                    return HttpResponse {
+                        status_code: 200,
+                        headers: vec![("Content-Type".to_owned(), "application/json".to_owned())],
+                        body: HttpBody::Bytes(br#"{"data":[]}"#.to_vec()),
+                    };
+                }
+                let payload: serde_json::Value =
+                    serde_json::from_slice(req.body.as_deref().unwrap()).unwrap();
+                assert_eq!(payload["model"], "openai/gpt-5.6-terra");
+                chat_response("openai/gpt-5.6-terra", &label_json)
+            },
+        );
+
+        let (code, out, err, _) = invoke(
+            &config,
+            &["configure"],
+            &client,
+            [Ok("requesty"), Ok("yes")],
+            [],
+        );
+        assert_eq!(code, 0, "{err}");
+        assert!(out.contains("Requesty accepted the API key. Connection configured."));
+
+        let (code, out, err, _) = invoke(&config, &["status"], &client, [], []);
+        assert_eq!(code, 0, "{err}");
+        assert!(out.contains("Provider requesty\n"));
+        assert!(out.contains("API key available."));
+
+        let (code, out, err, _) = invoke(&config, &["test"], &client, [], []);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(out, "Requesty accepted the API key.\n");
+
+        let (code, out, err, _) = invoke(&config, &["complete", "label"], &client, [], []);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&out).unwrap(),
+            label_payload
+        );
+        assert_eq!(
+            *requests.lock().unwrap(),
+            vec![
+                (HttpMethod::Get, "/v1/models".to_owned()),
+                (HttpMethod::Get, "/v1/models".to_owned()),
                 (HttpMethod::Post, "/v1/chat/completions".to_owned()),
             ]
         );

@@ -63,6 +63,20 @@ private let fixtureDrivers: [String: [String: String]] = [
         "rerank_responses": "vercelRerankResponses",
         "unsupported_operations": "vercelUnsupportedOperations",
     ],
+    "requesty": [
+        "key_checks": "requestyKeyChecks",
+        "model_info_responses": "requestyModelInfoResponses",
+        "model_list_responses": "requestyModelListResponses",
+        "http_errors": "requestyHttpErrors",
+        "completion_choices": "requestyCompletionChoices",
+        "completion_responses": "requestyCompletionResponses",
+        "request_options": "requestyRequestOptions",
+        "usage": "requestyUsage",
+        "structured": "requestyStructuredCompletion",
+        "structured.invalid_text": "requestyStructuredCompletion",
+        "embedding_responses": "requestyEmbeddingResponses",
+        "unsupported_operations": "requestyUnsupportedOperations",
+    ],
 ]
 
 private let testSources: [String: String] = {
@@ -142,7 +156,7 @@ private func isUnrepresentableRequestOption(_ item: JSONObject) -> Bool {
 }
 
 struct FixtureCoverageTests {
-    @Test(arguments: ["contracts", "openrouter", "vercel"])
+    @Test(arguments: ["contracts", "openrouter", "vercel", "requesty"])
     func everyFixtureGroupHasADriver(file: String) throws {
         let groups = try fixtureGroups(fixtureObject(named: file))
         let drivers = try #require(fixtureDrivers[file])
@@ -153,7 +167,9 @@ struct FixtureCoverageTests {
                 #expect(body.contains("\"\(component)\""), "\(driver) does not read \(file) \(group)")
             }
             let path = group.split(separator: ".").map { "\"\($0)\"" }.joined(separator: ", ")
-            let loops = ["openRouterCases", "contractCases", "vercelCases"].map { "for item in try \($0)(\(path)) {" }
+            let loops = ["openRouterCases", "contractCases", "vercelCases", "requestyCases"].map {
+                "for item in try \($0)(\(path)) {"
+            }
             if body.contains("Cases(\(path)") {
                 #expect(
                     loops.contains { body.contains($0) },
@@ -163,7 +179,7 @@ struct FixtureCoverageTests {
         }
     }
 
-    @Test(arguments: ["contracts", "openrouter", "vercel"])
+    @Test(arguments: ["contracts", "openrouter", "vercel", "requesty"])
     func everyCaseHasAUniqueIdentifier(file: String) throws {
         for (group, value) in try fixtureGroups(fixtureObject(named: file)) {
             guard case let .array(items) = value else {
@@ -179,7 +195,7 @@ struct FixtureCoverageTests {
         }
     }
 
-    @Test(arguments: ["openrouter", "vercel"])
+    @Test(arguments: ["openrouter", "vercel", "requesty"])
     func unrepresentableAllowlistIsExactAndCurrent(file: String) throws {
         let groups = try fixtureGroups(fixtureObject(named: file))
         for (group, names) in unrepresentableFixtureCases {

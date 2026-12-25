@@ -17,6 +17,7 @@ CARGO_HOME = REPO / ".cache" / "cargo-home"
 STRIPPED_ENV_VARS = (
     "OPENROUTER_API_KEY",
     "AI_GATEWAY_API_KEY",
+    "REQUESTY_API_KEY",
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "ALL_PROXY",

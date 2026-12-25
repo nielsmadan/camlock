@@ -23,7 +23,7 @@ pollution — `submit_batch` streams exact `["endpoint", "model", "requests"]` o
 `write_strict_json` to keep schema lexemes lossless); schema preparation and validation run
 on an 8 MiB worker thread using Rust's `regex` crate with size/DFA/nest limits (`prepare_schema`
 is bounded by step and regex caps, while the 3s wall-clock timeout applies only to structured
-output evaluation and batch page budgets); `internal::openrouter` and `internal::vercel` stay sans-IO so an optional
+output evaluation and batch page budgets); `internal::openrouter`, `internal::vercel`, and `internal::requesty` stay sans-IO so an optional
 async client feature can reuse it; `UreqTransport` keeps `gzip`/`brotli`/`charset` disabled,
 sets `.proxy(None)` and `.max_redirects(0)`, configures all 6 per-phase timeouts, and enforces
 the 16 MiB body cap; `examples/cli` checks `symlink_metadata`, `file_revision`, and

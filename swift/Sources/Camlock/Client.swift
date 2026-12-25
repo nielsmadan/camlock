@@ -9,6 +9,7 @@ public struct Client: Sendable {
     let limits: ValidationLimits
     let openRouter: OpenRouter
     let vercel: Vercel
+    let requesty: Requesty
 
     public init(
         tasks: [ModelTask] = [],
@@ -41,6 +42,7 @@ public struct Client: Sendable {
         self.limits = limits
         openRouter = OpenRouter(transport: resolvedTransport, limits: limits)
         vercel = Vercel(transport: resolvedTransport, limits: limits)
+        requesty = Requesty(transport: resolvedTransport, limits: limits)
     }
 
     public var canSaveKeys: Bool {
@@ -64,10 +66,12 @@ public struct Client: Sendable {
     }
 
     public func keyStatus(_ settings: ConnectionSettings) async throws -> KeyStatus {
+        try requireOperation(.keyStatus, for: settings.provider)
         let key = try await requireKey(loadKey(settings))
         return switch settings.provider {
         case .openrouter: try await openRouter.keyStatus(key)
         case .vercel: try await vercel.keyStatus(key)
+        case .requesty: throw CamlockError(.invalidRequest)
         }
     }
 
@@ -96,6 +100,7 @@ public struct Client: Sendable {
         return switch provider {
         case .openrouter: try await openRouter.modelInfo(model: model, timeout: timeout, privacy: registered.privacy)
         case .vercel: try await vercel.modelInfo(model: model, timeout: timeout, privacy: registered.privacy)
+        case .requesty: try await requesty.modelInfo(model: model, timeout: timeout, privacy: registered.privacy)
         }
     }
 
@@ -106,6 +111,7 @@ public struct Client: Sendable {
         return switch provider {
         case .openrouter: try await openRouter.listModels(kind: kind, privacy: privacy, timeout: timeout)
         case .vercel: try await vercel.listModels(kind: kind, privacy: privacy, timeout: timeout)
+        case .requesty: try await requesty.listModels(kind: kind, privacy: privacy, timeout: timeout)
         }
     }
 
@@ -118,6 +124,7 @@ public struct Client: Sendable {
         try validateTimeout(timeout)
         let maxTokens = try positiveInt(maxOutputTokens)
         let model = try registered.resolveModel(for: settings.provider)
+        try requireRequestPrivacy(registered.privacy, for: settings.provider)
         guard !messages.isEmpty else {
             throw CamlockError(.invalidRequest)
         }
@@ -136,6 +143,10 @@ public struct Client: Sendable {
             try await vercel.complete(
                 call, messages: messages, schema: prepared, reasoningEffort: reasoningEffort, maxTokens: maxTokens,
             )
+        case .requesty:
+            try await requesty.complete(
+                call, messages: messages, schema: prepared, reasoningEffort: reasoningEffort, maxTokens: maxTokens,
+            )
         }
     }
 
@@ -143,7 +154,7 @@ public struct Client: Sendable {
         _ settings: ConnectionSettings, task: String, state: String,
         questions: [String: String], timeout: TimeInterval = 10,
     ) async throws -> Decision {
-        try requireOpenRouter(settings.provider)
+        try requireOperation(.decide, for: settings.provider)
         let registered = try requireTask(task, allowSize: false)
         let model = try registered.resolveModel(for: settings.provider)
         try validateTimeout(timeout)
@@ -164,7 +175,7 @@ public struct Client: Sendable {
         _ settings: ConnectionSettings, task: String, state: String,
         instructions: String, options: [ChoiceOption], timeout: TimeInterval = 10,
     ) async throws -> Choice {
-        try requireOpenRouter(settings.provider)
+        try requireOperation(.choose, for: settings.provider)
         let registered = try requireTask(task, allowSize: false)
         let model = try registered.resolveModel(for: settings.provider)
         try validateTimeout(timeout)
@@ -188,6 +199,7 @@ public struct Client: Sendable {
     ) async throws -> Embeddings {
         let registered = try requireTask(task, allowSize: false)
         let model = try registered.resolveModel(for: settings.provider)
+        try requireRequestPrivacy(registered.privacy, for: settings.provider)
         try validateTimeout(timeout)
         try requireTexts(texts)
         if let dimensions, !(1 ... 65536).contains(dimensions) {
@@ -201,6 +213,7 @@ public struct Client: Sendable {
         return switch settings.provider {
         case .openrouter: try await openRouter.embed(call, texts: texts, dimensions: dimensions, inputType: inputType)
         case .vercel: try await vercel.embed(call, texts: texts, dimensions: dimensions, inputType: inputType)
+        case .requesty: try await requesty.embed(call, texts: texts, dimensions: dimensions, inputType: inputType)
         }
     }
 
@@ -208,6 +221,7 @@ public struct Client: Sendable {
         _ settings: ConnectionSettings, task: String, query: String,
         documents: [String], topN: Int? = nil, timeout: TimeInterval = 30,
     ) async throws -> Ranking {
+        try requireOperation(.rerank, for: settings.provider)
         let registered = try requireTask(task, allowSize: false)
         let model = try registered.resolveModel(for: settings.provider)
         try validateTimeout(timeout)
@@ -219,6 +233,7 @@ public struct Client: Sendable {
         return switch settings.provider {
         case .openrouter: try await openRouter.rerank(call, query: query, documents: documents, topN: limit)
         case .vercel: try await vercel.rerank(call, query: query, documents: documents, topN: limit)
+        case .requesty: throw CamlockError(.invalidRequest)
         }
     }
 
@@ -227,7 +242,7 @@ public struct Client: Sendable {
         schema: JSONObject? = nil, reasoningEffort: ReasoningEffort? = nil,
         maxOutputTokens: Int? = nil, timeout: TimeInterval = 60,
     ) async throws -> BatchJob {
-        try requireOpenRouter(settings.provider)
+        try requireOperation(.submitBatch, for: settings.provider)
         let registered = try requireTask(task)
         try validateTimeout(timeout)
         let maxTokens = try positiveInt(maxOutputTokens)
@@ -248,7 +263,7 @@ public struct Client: Sendable {
     public func batchStatus(
         _ settings: ConnectionSettings, batchID: String, timeout: TimeInterval = 10,
     ) async throws -> BatchJob {
-        try requireOpenRouter(settings.provider)
+        try requireOperation(.batchStatus, for: settings.provider)
         let (key, validated) = try await batchCall(settings, batchID: batchID, timeout: timeout)
         return try await openRouter.batchStatus(apiKey: key, batchID: validated, timeout: timeout)
     }
@@ -257,7 +272,7 @@ public struct Client: Sendable {
         _ settings: ConnectionSettings, batchID: String, schema: JSONObject? = nil,
         cursor: String? = nil, limit: Int? = nil, timeout: TimeInterval = 60,
     ) async throws -> BatchResultsPage {
-        try requireOpenRouter(settings.provider)
+        try requireOperation(.batchResults, for: settings.provider)
         let validated = try validateBatchID(batchID)
         try validateTimeout(timeout)
         if let cursor {
@@ -279,13 +294,13 @@ public struct Client: Sendable {
     public func cancelBatch(
         _ settings: ConnectionSettings, batchID: String, timeout: TimeInterval = 10,
     ) async throws -> BatchJob {
-        try requireOpenRouter(settings.provider)
+        try requireOperation(.cancelBatch, for: settings.provider)
         let (key, validated) = try await batchCall(settings, batchID: batchID, timeout: timeout)
         return try await openRouter.cancelBatch(apiKey: key, batchID: validated, timeout: timeout)
     }
 
     public func deleteBatch(_ settings: ConnectionSettings, batchID: String, timeout: TimeInterval = 10) async throws {
-        try requireOpenRouter(settings.provider)
+        try requireOperation(.deleteBatch, for: settings.provider)
         let (key, validated) = try await batchCall(settings, batchID: batchID, timeout: timeout)
         try await openRouter.deleteBatch(apiKey: key, batchID: validated, timeout: timeout)
     }
@@ -294,13 +309,25 @@ public struct Client: Sendable {
         switch provider {
         case .openrouter: try await openRouter.verifyKey(key)
         case .vercel: try await vercel.verifyKey(key)
+        case .requesty: try await requesty.verifyKey(key)
         }
     }
 
-    private func requireOpenRouter(_ provider: Provider) throws {
-        switch provider {
-        case .openrouter: break
-        case .vercel: throw CamlockError(.invalidRequest)
+    private func requireOperation(_ operation: ProviderOperation, for provider: Provider) throws {
+        switch (provider, operation) {
+        case (.openrouter, _), (.vercel, .keyStatus), (.vercel, .rerank):
+            break
+        case (.vercel, .decide), (.vercel, .choose),
+             (.vercel, .submitBatch), (.vercel, .batchStatus), (.vercel, .batchResults),
+             (.vercel, .cancelBatch), (.vercel, .deleteBatch),
+             (.requesty, _):
+            throw CamlockError(.invalidRequest)
+        }
+    }
+
+    private func requireRequestPrivacy(_ privacy: Privacy, for provider: Provider) throws {
+        if provider == .requesty, privacy != .standard {
+            throw CamlockError(.invalidRequest)
         }
     }
 
@@ -355,6 +382,18 @@ public struct Client: Sendable {
             }
         }
     }
+}
+
+private enum ProviderOperation: Sendable, Hashable {
+    case keyStatus
+    case decide
+    case choose
+    case rerank
+    case submitBatch
+    case batchStatus
+    case batchResults
+    case cancelBatch
+    case deleteBatch
 }
 
 private let keyStoreQueue = DispatchQueue(label: "camlock.key-store", attributes: .concurrent)

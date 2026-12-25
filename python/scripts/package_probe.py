@@ -57,11 +57,14 @@ from camlock import (
 
 ENV_KEY = "synthetic-environment-key"
 VERCEL_ENV_KEY = "synthetic-vercel-environment-key"
+REQUESTY_ENV_KEY = "synthetic-requesty-environment-key"
 APP_KEY = "synthetic-dedicated-key"
 KEY_URL = "https://openrouter.ai/api/v1/key"
 CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
 VERCEL_CREDITS_URL = "https://ai-gateway.vercel.sh/v1/credits"
 VERCEL_CHAT_URL = "https://ai-gateway.vercel.sh/v1/chat/completions"
+REQUESTY_MODELS_URL = "https://router.requesty.ai/v1/models"
+REQUESTY_CHAT_URL = "https://router.requesty.ai/v1/chat/completions"
 DECISIONS_URL = "https://openrouter.ai/api/alpha/decisions"
 EMBEDDINGS_URL = "https://openrouter.ai/api/v1/embeddings"
 RERANK_URL = "https://openrouter.ai/api/v1/rerank"
@@ -435,6 +438,52 @@ def check_vercel() -> None:
     assert requests == [("GET", VERCEL_CREDITS_URL)] * 2 + [("POST", VERCEL_CHAT_URL)] * 2 + [
         ("GET", VERCEL_CREDITS_URL)
     ]
+
+
+def check_requesty() -> None:
+    requests: list[tuple[str, str]] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        requests.append((request.method, str(request.url)))
+        assert request.headers["Authorization"] == f"Bearer {REQUESTY_ENV_KEY}"
+        if request.method == "GET":
+            assert str(request.url) == REQUESTY_MODELS_URL
+            return httpx.Response(200, json={"data": [{"id": "openai/gpt-5.6-luna"}]})
+        assert (request.method, str(request.url)) == ("POST", REQUESTY_CHAT_URL)
+        payload = json.loads(request.content)
+        content = (
+            "Requesty summary." if payload["model"] == "openai/gpt-5.6-luna" else json.dumps(LABEL)
+        )
+        return httpx.Response(
+            200,
+            json={
+                "model": payload["model"],
+                "choices": [{"finish_reason": "stop", "message": {"content": content}}],
+            },
+        )
+
+    config = Path("requesty.json")
+    config.write_text(json.dumps(APP_CONFIG), encoding="utf-8")
+    client_factory = partial(httpx.Client, transport=httpx.MockTransport(send))
+    with patch.object(httpx, "Client", side_effect=client_factory):
+        output = run_example(config, "configure", stdin="requesty\nyes\n")
+        assert "Use REQUESTY_API_KEY and test the connection?" in output
+        assert "Requesty accepted the API key. Connection configured." in output
+        requesty_settings = Settings(Provider.REQUESTY, CredentialSource.ENVIRONMENT)
+        assert json.loads(config.read_text(encoding="utf-8")) == {
+            **APP_CONFIG,
+            "ai_connection": requesty_settings.to_mapping(),
+        }
+        assert run_example(config, "status").splitlines() == [
+            "Provider requesty",
+            "Credential source environment",
+            "API key available.",
+        ]
+        assert run_example(config, "test").strip() == "Requesty accepted the API key."
+        assert run_example(config, "complete", "summary").strip() == "Requesty summary."
+        assert json.loads(run_example(config, "complete", "label")) == LABEL
+
+    assert requests == [("GET", REQUESTY_MODELS_URL)] * 2 + [("POST", REQUESTY_CHAT_URL)] * 2
 
 
 def check_catalog() -> None:
@@ -817,7 +866,12 @@ def main() -> None:
     check_install(with_keyring=with_keyring)
     with (
         patch.dict(
-            os.environ, {"OPENROUTER_API_KEY": ENV_KEY, "AI_GATEWAY_API_KEY": VERCEL_ENV_KEY}
+            os.environ,
+            {
+                "OPENROUTER_API_KEY": ENV_KEY,
+                "AI_GATEWAY_API_KEY": VERCEL_ENV_KEY,
+                "REQUESTY_API_KEY": REQUESTY_ENV_KEY,
+            },
         ),
         fake_keyring() if with_keyring else nullcontext(),
     ):
@@ -830,6 +884,7 @@ def main() -> None:
         check_catalog()
         check_example()
         check_vercel()
+        check_requesty()
         check_schema_worker()
         check_batch()
         if with_keyring:

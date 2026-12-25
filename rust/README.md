@@ -1,7 +1,7 @@
 # Camlock for Rust
 
 The `camlock` crate is the Rust implementation of Camlock: named model tasks and explicit
-model-provider connections (OpenRouter and Vercel AI Gateway) for applications. It targets Rust
+model-provider connections (OpenRouter, Vercel AI Gateway, and Requesty) for applications. It targets Rust
 edition 2024 and provides a synchronous API backed by `ureq` (with `rustls`), plus an optional
 `HttpTransport` trait for custom or sans-IO integrations.
 
@@ -65,6 +65,13 @@ Pass `ClientOptions` to `Client::with_options` to inject a custom `KeyStore`
   `key_status`, `complete`, `embed`, `rerank`, `model_info`, and `list_models`. Calling
   `decide`, `choose`, or any batch method with `Provider::Vercel` returns
   `ErrorCode::InvalidRequest`.
+- **Requesty** (`Provider::Requesty`, `REQUESTY_API_KEY`, key page
+  `https://app.requesty.ai/api-keys`): supports `test_connection`, `complete` (top-level
+  `reasoning_effort` with `ReasoningEffort::Minimal` mapped to `"min"`, `usage.cost`), `embed`,
+  `model_info`, and `list_models`. Only `Privacy::Standard` is supported on `complete` and `embed`
+  (`Privacy::NoTraining` and `Privacy::Zdr` return `ErrorCode::InvalidRequest`), and calling
+  `key_status`, `rerank`, `decide`, `choose`, or any batch method with `Provider::Requesty` returns
+  `ErrorCode::InvalidRequest`.
 
 `key_status` returns `KeyStatus` (`#[non_exhaustive]`):
 
@@ -78,7 +85,8 @@ match client.key_status(&settings)? {
 
 `KeyStatus::KeyLimit(KeyLimitStatus)` is returned for OpenRouter (`limit`, `remaining`,
 `limit_reset`, `usage`, `expires_at`); `KeyStatus::AccountCredits(AccountCreditsStatus)` is
-returned for Vercel AI Gateway (`balance`, `total_used`).
+returned for Vercel AI Gateway (`balance`, `total_used`). `Provider::Requesty` returns
+`ErrorCode::InvalidRequest` for `key_status`.
 
 ## Keyring caveat
 

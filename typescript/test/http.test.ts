@@ -20,6 +20,7 @@ import {
   type HttpRequest,
 } from '../src/internal/http.js';
 import { OpenRouter, type OpenRouterCall } from '../src/internal/openrouter.js';
+import { Requesty } from '../src/internal/requesty.js';
 import { prepareSchema, STANDARD_LIMITS } from '../src/internal/schema/index.js';
 import { Vercel } from '../src/internal/vercel.js';
 
@@ -864,5 +865,38 @@ describe('Vercel unsupported adapter methods', () => {
       await expect(promise).rejects.toMatchObject({ code: ErrorCode.INVALID_REQUEST });
     }
     expect(() => adapter.validateBatchPrivacy('standard')).toThrow(CamlockError);
+  });
+});
+
+describe('Requesty unsupported adapter methods', () => {
+  it('return rejected promises instead of throwing synchronously', async () => {
+    const adapter = new Requesty({ fetch: respondWith(fakeResponse().response) });
+    const pending = [
+      adapter.keyStatus('rqy-synthetic'),
+      adapter.rerank(call(), 'query', ['doc'], null),
+      adapter.decide(call(), 'state', new Map([['q', 'question']])),
+      adapter.choose(call(), 'state', 'pick one', new Map([['a', 'option A']])),
+      adapter.submitBatch(call(), [], null),
+      adapter.batchStatus('rqy-synthetic', 'batch-1', 5),
+      adapter.batchResults('rqy-synthetic', 'batch-1', null, 5, { cursor: null, limit: 10 }),
+      adapter.cancelBatch('rqy-synthetic', 'batch-1', 5),
+      adapter.deleteBatch('rqy-synthetic', 'batch-1', 5),
+    ];
+    for (const promise of pending) {
+      await expect(promise).rejects.toMatchObject({ code: ErrorCode.INVALID_REQUEST });
+    }
+    expect(() => adapter.validateBatchPrivacy('standard')).toThrow(CamlockError);
+  });
+
+  it('preserves a caller abort reason matching forbidden during verifyKey', async () => {
+    const controller = new AbortController();
+    const reason = new CamlockError(ErrorCode.FORBIDDEN, { statusCode: 403 });
+    const fetchFn: FetchLike = () => {
+      controller.abort(reason);
+      return Promise.resolve(fakeResponse({ body: json({ data: [] }) }).response);
+    };
+    await expect(
+      new Requesty({ fetch: fetchFn }).verifyKey('rqy-synthetic', controller.signal),
+    ).rejects.toBe(reason);
   });
 });

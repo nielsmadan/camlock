@@ -1,11 +1,12 @@
 # Camlock
 
 Camlock gives Python, Swift, TypeScript, and Rust applications named model tasks and explicit
-model-provider connections (OpenRouter and Vercel AI Gateway). The host application owns
+model-provider connections (OpenRouter, Vercel AI Gateway, and Requesty). The host application owns
 settings, tasks, prompts, and schemas. Camlock verifies the selected key, reports key limits or
 account credits (`KeyStatus`: `KeyLimitStatus | AccountCreditsStatus`), looks up models in the
-provider's public catalog, sends completion, embedding, and rerank requests (plus decisions,
-choices, and asynchronous batch completions on OpenRouter), and validates structured results.
+provider's public catalog, sends completion and embedding requests (plus rerank on OpenRouter and
+Vercel AI Gateway, and decisions, choices, and asynchronous batch completions on OpenRouter), and
+validates structured results.
 Completion and batch prompts, decision and choice inputs, embedding texts, and rerank queries and
 documents go to the configured provider and the serving model provider.
 
@@ -22,11 +23,14 @@ documents go to the configured provider and the serving model provider.
 | --- | --- | --- | --- | --- | --- |
 | OpenRouter | `"openrouter"` | `OPENROUTER_API_KEY` | `https://openrouter.ai/settings/keys` | `KeyLimitStatus` | `test_connection`, `key_status`, `complete`, `decide`, `choose`, `embed`, `rerank`, `submit_batch`, `batch_status`, `batch_results`, `cancel_batch`, `delete_batch`, `model_info`, `list_models` |
 | Vercel AI Gateway | `"vercel"` | `AI_GATEWAY_API_KEY` | `https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai%2Fapi-keys` | `AccountCreditsStatus` | `test_connection`, `key_status`, `complete`, `embed`, `rerank`, `model_info`, `list_models` |
+| Requesty | `"requesty"` | `REQUESTY_API_KEY` | `https://app.requesty.ai/api-keys` | — | `test_connection`, `complete`, `embed`, `model_info`, `list_models` |
 
 On Vercel AI Gateway, `decide`, `choose`, and batch operations (`submit_batch`, `batch_status`,
-`batch_results`, `cancel_batch`, `delete_batch`) are rejected with `invalid_request`. `KeyStatus` is
-a tagged union of `KeyLimitStatus` (`limit`, `remaining`, `limit_reset`, `usage`, `expires_at`) and
-`AccountCreditsStatus` (`balance`, `total_used`).
+`batch_results`, `cancel_batch`, `delete_batch`) are rejected with `invalid_request`. On Requesty,
+`key_status`, `rerank`, `decide`, `choose`, and batch operations are rejected with `invalid_request`,
+and `complete` and `embed` support `Privacy.STANDARD` only (`no_training` and `zdr` are rejected
+with `invalid_request`). `KeyStatus` is a tagged union of `KeyLimitStatus` (`limit`, `remaining`,
+`limit_reset`, `usage`, `expires_at`) and `AccountCreditsStatus` (`balance`, `total_used`).
 
 ## Development
 

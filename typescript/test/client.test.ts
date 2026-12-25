@@ -28,6 +28,8 @@ import {
   mockFetch,
   RecordingStore,
   rejectingFetch,
+  REQUESTY_API,
+  REQUESTY_ENV_NAME,
   respondWith,
   sentPayload,
   SYNTHETIC_KEY,
@@ -915,6 +917,8 @@ describe('url base', () => {
 describe('cross-provider isolation', () => {
   const VERCEL_ENV = new Settings(Provider.VERCEL, CredentialSource.ENVIRONMENT);
   const VERCEL_APP = new Settings(Provider.VERCEL, CredentialSource.APP_KEY);
+  const REQUESTY_ENV = new Settings(Provider.REQUESTY, CredentialSource.ENVIRONMENT);
+  const REQUESTY_APP = new Settings(Provider.REQUESTY, CredentialSource.APP_KEY);
 
   it('resolves environment variables independently per provider', async () => {
     const mock = rejectingFetch();
@@ -924,7 +928,12 @@ describe('cross-provider isolation', () => {
     });
     expect((await openRouterOnly.status(ENV_SETTINGS)).keyAvailable).toBe(true);
     expect((await openRouterOnly.status(VERCEL_ENV)).keyAvailable).toBe(false);
+    expect((await openRouterOnly.status(REQUESTY_ENV)).keyAvailable).toBe(false);
     await expectCode(() => openRouterOnly.keyStatus(VERCEL_ENV), 'missing_key');
+    await expectCode(
+      () => openRouterOnly.complete(REQUESTY_ENV, 'summary', SYNTHETIC_MESSAGES),
+      'missing_key',
+    );
 
     const vercelOnly = new Client([new Task('summary', ModelLevel.SMALL)], {
       environment: { [VERCEL_ENV_NAME]: 'vercel-key' },
@@ -932,7 +941,22 @@ describe('cross-provider isolation', () => {
     });
     expect((await vercelOnly.status(VERCEL_ENV)).keyAvailable).toBe(true);
     expect((await vercelOnly.status(ENV_SETTINGS)).keyAvailable).toBe(false);
+    expect((await vercelOnly.status(REQUESTY_ENV)).keyAvailable).toBe(false);
     await expectCode(() => vercelOnly.keyStatus(ENV_SETTINGS), 'missing_key');
+    await expectCode(
+      () => vercelOnly.complete(REQUESTY_ENV, 'summary', SYNTHETIC_MESSAGES),
+      'missing_key',
+    );
+
+    const requestyOnly = new Client([new Task('summary', ModelLevel.SMALL)], {
+      environment: { [REQUESTY_ENV_NAME]: 'requesty-key' },
+      fetch: mock.fetch,
+    });
+    expect((await requestyOnly.status(REQUESTY_ENV)).keyAvailable).toBe(true);
+    expect((await requestyOnly.status(ENV_SETTINGS)).keyAvailable).toBe(false);
+    expect((await requestyOnly.status(VERCEL_ENV)).keyAvailable).toBe(false);
+    await expectCode(() => requestyOnly.keyStatus(ENV_SETTINGS), 'missing_key');
+    await expectCode(() => requestyOnly.keyStatus(VERCEL_ENV), 'missing_key');
     expect(mock.requests).toEqual([]);
   });
 
@@ -944,13 +968,17 @@ describe('cross-provider isolation', () => {
         keys.set(provider, key);
       },
     };
-    const mock = mockFetch((request) =>
-      request.url === `${VERCEL_API}/credits`
-        ? jsonResponse(
-            jsonObject([['balance', { kind: 'number', lexeme: '5', isInteger: true, value: 5 }]]),
-          )
-        : keyResponse(),
-    );
+    const mock = mockFetch((request) => {
+      if (request.url === `${VERCEL_API}/credits`) {
+        return jsonResponse(
+          jsonObject([['balance', { kind: 'number', lexeme: '5', isInteger: true, value: 5 }]]),
+        );
+      }
+      if (request.url === `${REQUESTY_API}/models`) {
+        return jsonResponse(jsonObject([['data', []]]));
+      }
+      return keyResponse();
+    });
     const client = new Client([new Task('summary', ModelLevel.SMALL)], {
       keyStore: store,
       environment: {},
@@ -958,17 +986,20 @@ describe('cross-provider isolation', () => {
     });
     await client.configure(APP_SETTINGS, { apiKey: 'openrouter-key' });
     await client.configure(VERCEL_APP, { apiKey: 'vercel-key' });
+    await client.configure(REQUESTY_APP, { apiKey: 'requesty-key' });
     expect(keys.get(Provider.OPENROUTER)).toBe('openrouter-key');
     expect(keys.get(Provider.VERCEL)).toBe('vercel-key');
+    expect(keys.get(Provider.REQUESTY)).toBe('requesty-key');
     expect(mock.requests.map((request) => [request.url, request.headers['Authorization']])).toEqual(
       [
         [`${API}/v1/key`, 'Bearer openrouter-key'],
         [`${VERCEL_API}/credits`, 'Bearer vercel-key'],
+        [`${REQUESTY_API}/models`, 'Bearer requesty-key'],
       ],
     );
   });
 
-  it('rejects OpenRouter-only pinned tasks on Vercel before reading keys', async () => {
+  it('rejects OpenRouter-only pinned tasks on Vercel and Requesty before reading keys', async () => {
     const store = new RecordingStore(null, true);
     const mock = rejectingFetch();
     const client = new Client([new Task('labels', { openrouter: PINNED_MODEL })], {
@@ -981,11 +1012,17 @@ describe('cross-provider isolation', () => {
       'invalid_task',
     );
     await expectCode(() => client.modelInfo(Provider.VERCEL, 'labels'), 'invalid_task');
+    await expectCode(
+      () => client.complete(REQUESTY_APP, 'labels', SYNTHETIC_MESSAGES),
+      'invalid_task',
+    );
+    await expectCode(() => client.embed(REQUESTY_APP, 'labels', ['Draft']), 'invalid_task');
+    await expectCode(() => client.modelInfo(Provider.REQUESTY, 'labels'), 'invalid_task');
     expect(store.actions).toEqual([]);
     expect(mock.requests).toEqual([]);
   });
 
-  it('validates settings before rejecting unsupported Vercel operations', async () => {
+  it('validates settings before rejecting unsupported Vercel and Requesty operations', async () => {
     const store = new RecordingStore(null, true);
     const mock = rejectingFetch();
     const client = new Client([], { keyStore: store, environment: {}, fetch: mock.fetch });
@@ -1001,9 +1038,71 @@ describe('cross-provider isolation', () => {
       () => client.batchResults(VERCEL_APP, 'a/b', { schema: { type: 'array' } }),
       'invalid_request',
     );
+    await expectCode(() => client.keyStatus({} as Settings), 'invalid_settings');
+    await expectCode(() => client.keyStatus(REQUESTY_APP), 'invalid_request');
+    await expectCode(
+      () => client.rerank(REQUESTY_APP, 'missing', { query: 'q', documents: ['d'] }),
+      'invalid_request',
+    );
+    await expectCode(
+      () => client.decide(REQUESTY_APP, 'missing', { state: 's', questions: { q: 'Ask?' } }),
+      'invalid_request',
+    );
+    await expectCode(
+      () =>
+        client.choose(REQUESTY_APP, 'missing', {
+          state: 's',
+          instructions: 'Pick',
+          options: { a: 'A', b: 'B' },
+        }),
+      'invalid_request',
+    );
+    await expectCode(
+      () => client.batchStatus(REQUESTY_APP, 'a/b', { timeout: 0 }),
+      'invalid_request',
+    );
+    await expectCode(
+      () => client.batchResults(REQUESTY_APP, 'a/b', { schema: { type: 'array' } }),
+      'invalid_request',
+    );
     expect(store.actions).toEqual([]);
     expect(mock.requests).toEqual([]);
   });
+
+  it.each([Privacy.NO_TRAINING, Privacy.ZDR])(
+    'rejects Requesty %s privacy after model resolution and before schema or key lookup',
+    async (privacy) => {
+      const store = new RecordingStore(SYNTHETIC_KEY, true);
+      const mock = rejectingFetch();
+      const tasks = [
+        new Task('labels', { requesty: PINNED_MODEL }, privacy),
+        new Task('other', { openrouter: PINNED_MODEL }, privacy),
+      ];
+      const client = new Client(tasks, { keyStore: store, environment: {}, fetch: mock.fetch });
+      await expectCode(
+        () => client.complete(REQUESTY_APP, 'other', SYNTHETIC_MESSAGES),
+        'invalid_task',
+      );
+      await expectCode(() => client.embed(REQUESTY_APP, 'other', ['Draft']), 'invalid_task');
+      await expectCode(
+        () =>
+          client.complete(REQUESTY_APP, 'labels', SYNTHETIC_MESSAGES, {
+            schema: { type: 'object' },
+          }),
+        'invalid_request',
+      );
+      await expectCode(
+        () =>
+          client.complete(REQUESTY_APP, 'labels', SYNTHETIC_MESSAGES, {
+            schema: { type: 'array' },
+          }),
+        'invalid_request',
+      );
+      await expectCode(() => client.embed(REQUESTY_APP, 'labels', ['Draft']), 'invalid_request');
+      expect(store.actions).toEqual([]);
+      expect(mock.requests).toEqual([]);
+    },
+  );
 
   it('sends providerOptions for embed and rerank on Vercel without provider object', async () => {
     const mock = mockFetch(() => jsonResponse(jsonObject([['error', jsonObject([])]]), 400));

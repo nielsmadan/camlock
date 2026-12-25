@@ -99,9 +99,13 @@ def _assert_keyless(request: httpx.Request, timeout: float) -> None:
     _assert_timeout(request, timeout)
 
 
-def test_providers_metadata_lists_openrouter_and_vercel() -> None:
+def test_providers_metadata_lists_all_providers() -> None:
     entries = providers()
-    assert [entry.provider for entry in entries] == [Provider.OPENROUTER, Provider.VERCEL]
+    assert [entry.provider for entry in entries] == [
+        Provider.OPENROUTER,
+        Provider.VERCEL,
+        Provider.REQUESTY,
+    ]
     vercel = entries[1]
     assert vercel.label == "Vercel AI Gateway"
     assert vercel.env_var == _ENV_NAME

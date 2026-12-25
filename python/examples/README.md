@@ -19,9 +19,9 @@ python python/examples/cli.py --config ./example-app.json complete summary
 python python/examples/cli.py --config ./example-app.json complete label
 ```
 
-In `configure`, enter `openrouter` or `vercel`. Setup shows where to create an API
-key (`https://openrouter.ai/settings/keys` or `https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai%2Fapi-keys`).
-If the provider's environment variable (`OPENROUTER_API_KEY` or `AI_GATEWAY_API_KEY`) is available
+In `configure`, enter `openrouter`, `vercel`, or `requesty`. Setup shows where to create an API
+key (`https://openrouter.ai/settings/keys`, `https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai%2Fapi-keys`, or `https://app.requesty.ai/api-keys`).
+If the provider's environment variable (`OPENROUTER_API_KEY`, `AI_GATEWAY_API_KEY`, or `REQUESTY_API_KEY`) is available
 in the process environment, answer `yes` when setup asks to use it. `configure` and `test` verify
 the key with the selected provider
 without running a completion. `status` reports the saved selection and local key

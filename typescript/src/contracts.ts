@@ -7,6 +7,7 @@ export const REJECTS_DUPLICATE_JSON_KEYS = true as const;
 export const Provider = /* @__PURE__ */ Object.freeze({
   OPENROUTER: 'openrouter',
   VERCEL: 'vercel',
+  REQUESTY: 'requesty',
 } as const);
 export type Provider = (typeof Provider)[keyof typeof Provider];
 
@@ -146,6 +147,13 @@ const PROVIDERS: readonly ProviderInfo[] = Object.freeze([
     envVar: 'AI_GATEWAY_API_KEY',
     instructions: 'Create an API key on your Vercel AI Gateway API Keys page.',
   }),
+  Object.freeze({
+    provider: Provider.REQUESTY,
+    label: 'Requesty',
+    apiKeyUrl: 'https://app.requesty.ai/api-keys',
+    envVar: 'REQUESTY_API_KEY',
+    instructions: 'Create an inference API key on your Requesty API Keys page.',
+  }),
 ]);
 
 export function providers(): readonly ProviderInfo[] {
@@ -161,6 +169,9 @@ const DEFAULT_MODELS: ReadonlyMap<string, string> = new Map([
   [`${Provider.VERCEL}:${ModelLevel.SMALL}`, 'openai/gpt-5.6-luna'],
   [`${Provider.VERCEL}:${ModelLevel.STANDARD}`, 'openai/gpt-5.6-terra'],
   [`${Provider.VERCEL}:${ModelLevel.LARGE}`, 'openai/gpt-5.6-sol'],
+  [`${Provider.REQUESTY}:${ModelLevel.SMALL}`, 'openai/gpt-5.6-luna'],
+  [`${Provider.REQUESTY}:${ModelLevel.STANDARD}`, 'openai/gpt-5.6-terra'],
+  [`${Provider.REQUESTY}:${ModelLevel.LARGE}`, 'openai/gpt-5.6-sol'],
 ]);
 
 function validateModelPolicy(model: unknown): ModelPolicy {

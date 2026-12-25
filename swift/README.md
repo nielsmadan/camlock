@@ -1,7 +1,7 @@
 # Camlock for Swift
 
 The `Camlock` library product is the Swift implementation of Camlock: named model
-tasks and explicit model-provider connections (OpenRouter and Vercel AI Gateway) for macOS 13+
+tasks and explicit model-provider connections (OpenRouter, Vercel AI Gateway, and Requesty) for macOS 13+
 applications, built with Swift 6.2 or later and no package dependencies.
 
 ## Installation
@@ -53,6 +53,12 @@ longer price string rounds half-up to 38 digits, where the Python package keeps 
   `https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai%2Fapi-keys`): supports `testConnection`,
   `keyStatus`, `complete`, `embed`, `rerank`, `modelInfo`, and `listModels`. Calling `decide`,
   `choose`, or any batch method on `.vercel` throws `CamlockError.invalidRequest`.
+- **Requesty** (`Provider.requesty`, `REQUESTY_API_KEY`, key page
+  `https://app.requesty.ai/api-keys`): supports `testConnection`, `complete` (top-level
+  `reasoning_effort` with `.minimal` mapped to `"min"`, `usage.cost`), `embed`, `modelInfo`, and
+  `listModels`. Only `Privacy.standard` is supported on `complete` and `embed` (`.noTraining` and
+  `.zdr` throw `CamlockError.invalidRequest`), and calling `keyStatus`, `rerank`, `decide`,
+  `choose`, or any batch method on `.requesty` throws `CamlockError.invalidRequest`.
 
 `keyStatus(_:)` returns the `KeyStatus` enum:
 
@@ -67,7 +73,8 @@ case let .accountCredits(credits):
 
 `.keyLimit(KeyLimitStatus)` is returned for OpenRouter (`limit`, `remaining`, `limitReset`,
 `usage`, `expiresAt`); `.accountCredits(AccountCreditsStatus)` is returned for Vercel AI Gateway
-(`balance`, `totalUsed`).
+(`balance`, `totalUsed`). `.requesty` does not support `keyStatus(_:)` and throws
+`CamlockError.invalidRequest`.
 
 ## Keychain
 

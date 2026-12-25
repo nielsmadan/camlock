@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 import httpx
 
-from . import _openrouter, _vercel
+from . import _openrouter, _requesty, _vercel
 from ._openai_compat import _BatchItem
 from .contracts import (
     BatchJob,
@@ -163,13 +163,22 @@ class _ProviderAdapter(Protocol):
 
 
 _ADAPTERS: Mapping[Provider, _ProviderAdapter] = MappingProxyType(
-    {Provider.OPENROUTER: _openrouter, Provider.VERCEL: _vercel}
+    {
+        Provider.OPENROUTER: _openrouter,
+        Provider.VERCEL: _vercel,
+        Provider.REQUESTY: _requesty,
+    }
 )
 _ENV_VARS = MappingProxyType({info.provider: info.env_var for info in providers()})
 
 
 def _require_operation(provider: Provider, operation: str) -> None:
     if operation not in _ADAPTERS[provider].SUPPORTED_OPERATIONS:
+        raise CamlockError(ErrorCode.INVALID_REQUEST)
+
+
+def _require_request_privacy(provider: Provider, privacy: Privacy) -> None:
+    if provider is Provider.REQUESTY and privacy is not Privacy.STANDARD:
         raise CamlockError(ErrorCode.INVALID_REQUEST)
 
 
@@ -386,6 +395,7 @@ class Client:
 
     def key_status(self, settings: Settings) -> KeyStatus:
         _validate_settings(settings)
+        _require_operation(settings.provider, "key_status")
         key = _require_key(self._selected_key(settings))
         return _ADAPTERS[settings.provider].key_status(self._http_client, key)
 
@@ -447,6 +457,7 @@ class Client:
         max_tokens = _positive_int(max_output_tokens)
 
         model = registered.resolve_model(settings.provider)
+        _require_request_privacy(settings.provider, registered.privacy)
         payload = _message_payload(messages)
         prepared = _prepare_schema(schema)
         key = _require_key(self._selected_key(settings))
@@ -534,6 +545,7 @@ class Client:
         _validate_settings(settings)
         registered = self._require_task(task, allow_size=False)
         model = registered.resolve_model(settings.provider)
+        _require_request_privacy(settings.provider, registered.privacy)
         _validate_timeout(timeout)
         text_snapshot = _text_snapshot(texts)
         size = _embedding_dimensions(dimensions)
@@ -562,6 +574,7 @@ class Client:
         timeout: float = 30.0,
     ) -> Ranking:
         _validate_settings(settings)
+        _require_operation(settings.provider, "rerank")
         registered = self._require_task(task, allow_size=False)
         model = registered.resolve_model(settings.provider)
         _validate_timeout(timeout)

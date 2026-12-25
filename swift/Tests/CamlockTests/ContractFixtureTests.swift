@@ -126,10 +126,12 @@ struct ContractFixtureTests {
         for model in ["", "  ", "\u{2028}", "small", "standard", "large"] {
             expectCamlockError(.invalidTask) { try ModelTask(name: "task", model: .models([.openrouter: model])) }
             expectCamlockError(.invalidTask) { try ModelTask(name: "task", model: .models([.vercel: model])) }
+            expectCamlockError(.invalidTask) { try ModelTask(name: "task", model: .models([.requesty: model])) }
         }
         let pinned = try ModelTask(name: "task", model: .models([.openrouter: "Small"]), privacy: .zdr)
         #expect(try pinned.resolveModel(for: .openrouter) == "Small")
         expectCamlockError(.invalidTask) { try pinned.resolveModel(for: .vercel) }
+        expectCamlockError(.invalidTask) { try pinned.resolveModel(for: .requesty) }
         #expect(pinned.privacy == .zdr)
         let composed = try ModelTask(name: "caf\u{E9}", model: .level(.large))
         let decomposed = try ModelTask(name: "cafe\u{301}", model: .level(.large))
@@ -211,11 +213,14 @@ struct ContractFixtureTests {
 
     @Test func providerCatalog() {
         let info = providers()
-        #expect(info.map(\.provider) == [.openrouter, .vercel])
-        #expect(info.map(\.envVar) == ["OPENROUTER_API_KEY", "AI_GATEWAY_API_KEY"])
+        #expect(info.map(\.provider) == [.openrouter, .vercel, .requesty])
+        #expect(info.map(\.label) == ["OpenRouter", "Vercel AI Gateway", "Requesty"])
+        #expect(info.map(\.envVar) == ["OPENROUTER_API_KEY", "AI_GATEWAY_API_KEY", "REQUESTY_API_KEY"])
         #expect(info.map(\.apiKeyURL) == [
             "https://openrouter.ai/settings/keys",
             "https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai%2Fapi-keys",
+            "https://app.requesty.ai/api-keys",
         ])
+        #expect(info[2].instructions == "Create an inference API key on your Requesty API Keys page.")
     }
 }

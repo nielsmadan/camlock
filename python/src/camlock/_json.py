@@ -21,12 +21,16 @@ def _object_with_unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def read_json_object(
-    data: str | bytes | bytearray, *, parse_float: Callable[[str], float] = finite_float
+    data: str | bytes | bytearray,
+    *,
+    parse_float: Callable[[str], Any] = finite_float,
+    parse_int: Callable[[str], Any] = int,
 ) -> dict[str, Any] | None:
     try:
         value = json.loads(
             data,
             parse_float=parse_float,
+            parse_int=parse_int,
             parse_constant=finite_float,
             object_pairs_hook=_object_with_unique_keys,
         )

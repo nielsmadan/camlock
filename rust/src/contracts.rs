@@ -17,6 +17,8 @@ pub enum Provider {
     OpenRouter,
     #[serde(rename = "vercel")]
     Vercel,
+    #[serde(rename = "requesty")]
+    Requesty,
 }
 
 impl Provider {
@@ -24,6 +26,7 @@ impl Provider {
         match self {
             Self::OpenRouter => "openrouter",
             Self::Vercel => "vercel",
+            Self::Requesty => "requesty",
         }
     }
 
@@ -31,6 +34,7 @@ impl Provider {
         match value {
             "openrouter" => Some(Self::OpenRouter),
             "vercel" => Some(Self::Vercel),
+            "requesty" => Some(Self::Requesty),
             _ => None,
         }
     }
@@ -51,7 +55,7 @@ pub struct ProviderInfo {
     pub instructions: &'static str,
 }
 
-const PROVIDERS: [ProviderInfo; 2] = [
+const PROVIDERS: [ProviderInfo; 3] = [
     ProviderInfo {
         provider: Provider::OpenRouter,
         label: "OpenRouter",
@@ -65,6 +69,13 @@ const PROVIDERS: [ProviderInfo; 2] = [
         api_key_url: "https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai%2Fapi-keys",
         env_var: "AI_GATEWAY_API_KEY",
         instructions: "Create an API key on your Vercel AI Gateway API Keys page.",
+    },
+    ProviderInfo {
+        provider: Provider::Requesty,
+        label: "Requesty",
+        api_key_url: "https://app.requesty.ai/api-keys",
+        env_var: "REQUESTY_API_KEY",
+        instructions: "Create an inference API key on your Requesty API Keys page.",
     },
 ];
 
@@ -304,9 +315,15 @@ impl fmt::Display for ModelLevel {
 
 const fn default_model(provider: Provider, level: ModelLevel) -> &'static str {
     match (provider, level) {
-        (Provider::OpenRouter | Provider::Vercel, ModelLevel::Small) => "openai/gpt-5.6-luna",
-        (Provider::OpenRouter | Provider::Vercel, ModelLevel::Standard) => "openai/gpt-5.6-terra",
-        (Provider::OpenRouter | Provider::Vercel, ModelLevel::Large) => "openai/gpt-5.6-sol",
+        (Provider::OpenRouter | Provider::Vercel | Provider::Requesty, ModelLevel::Small) => {
+            "openai/gpt-5.6-luna"
+        }
+        (Provider::OpenRouter | Provider::Vercel | Provider::Requesty, ModelLevel::Standard) => {
+            "openai/gpt-5.6-terra"
+        }
+        (Provider::OpenRouter | Provider::Vercel | Provider::Requesty, ModelLevel::Large) => {
+            "openai/gpt-5.6-sol"
+        }
     }
 }
 
@@ -970,6 +987,18 @@ mod tests {
             "openai/gpt-5.6-terra"
         );
         assert_eq!(large.resolve_model(Provider::Vercel)?, "openai/gpt-5.6-sol");
+        assert_eq!(
+            small.resolve_model(Provider::Requesty)?,
+            "openai/gpt-5.6-luna"
+        );
+        assert_eq!(
+            standard.resolve_model(Provider::Requesty)?,
+            "openai/gpt-5.6-terra"
+        );
+        assert_eq!(
+            large.resolve_model(Provider::Requesty)?,
+            "openai/gpt-5.6-sol"
+        );
         assert_eq!(small.privacy(), Privacy::Standard);
 
         let pinned = Task::with_privacy(
@@ -1062,6 +1091,7 @@ mod tests {
             &[
                 (Provider::OpenRouter, "openrouter"),
                 (Provider::Vercel, "vercel"),
+                (Provider::Requesty, "requesty"),
             ],
             Provider::as_str,
         )?;
@@ -1135,7 +1165,7 @@ mod tests {
     #[test]
     fn provider_metadata_and_enum_helpers() {
         let catalog = providers();
-        assert_eq!(catalog.len(), 2);
+        assert_eq!(catalog.len(), 3);
         assert_eq!(
             catalog.first(),
             Some(&ProviderInfo {
@@ -1154,6 +1184,16 @@ mod tests {
                 api_key_url: "https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai%2Fapi-keys",
                 env_var: "AI_GATEWAY_API_KEY",
                 instructions: "Create an API key on your Vercel AI Gateway API Keys page.",
+            })
+        );
+        assert_eq!(
+            catalog.get(2),
+            Some(&ProviderInfo {
+                provider: Provider::Requesty,
+                label: "Requesty",
+                api_key_url: "https://app.requesty.ai/api-keys",
+                env_var: "REQUESTY_API_KEY",
+                instructions: "Create an inference API key on your Requesty API Keys page.",
             })
         );
         assert_eq!(
