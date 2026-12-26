@@ -1,5 +1,7 @@
 /.github/CODEOWNERS @nielsmadan
 /.github/workflows/release-*.yml @nielsmadan
+/.github/workflows/actions.lock @nielsmadan
+/.github/workflows/dependabot-auto-merge.yml @nielsmadan
 /Justfile @nielsmadan
 /python/scripts/release.json @nielsmadan
 /swift/scripts/release.json @nielsmadan
