@@ -6,6 +6,14 @@ All notable user-facing changes to Camlock for Python.
 Don't edit this file by hand or add an `Unreleased` section; `curtains` refuses to release while
 one is present.
 
+## 0.5.0 - 2026-12-27
+
+### Features
+
+- Add Rust library
+- Add Vercel AI Gateway provider
+- Add Requesty provider
+
 ## 0.4.0 - 2026-12-12
 
 ### Features
