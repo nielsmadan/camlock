@@ -14,6 +14,8 @@ from .errors import CamlockError, ErrorCode
 ErrorMapper: TypeAlias = Callable[[int, object, float | None], CamlockError]
 
 _CONNECTION_TIMEOUT = 10.0
+# Some socket backends require timeout milliseconds to fit a signed 32-bit int.
+_MAX_SOCKET_TIMEOUT_SECONDS = 2_147_483
 _MAX_BODY_BYTES = 16 * 1024 * 1024
 _STATUS_ERRORS = MappingProxyType(
     {
@@ -66,6 +68,9 @@ def _request(
     parse_int: Callable[[str], Any] = int,
     is_embedded_error: Callable[[dict[str, Any]], bool] | None = None,
 ) -> tuple[dict[str, Any], int]:
+    if http_client is None and timeout > _MAX_SOCKET_TIMEOUT_SECONDS:
+        raise CamlockError(ErrorCode.INVALID_REQUEST)
+
     headers = {"Accept": "application/json", "Accept-Encoding": "identity"}
     try:
         if api_key is not None:
