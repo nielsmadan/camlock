@@ -64,5 +64,6 @@ cache_dir = ".cache/mypy"
 
 [tool.pytest.ini_options]
 addopts = "--strict-config --strict-markers"
+filterwarnings = ["error"]
 testpaths = ["tests"]
 cache_dir = ".cache/pytest"

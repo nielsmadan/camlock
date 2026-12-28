@@ -2,6 +2,7 @@ import math
 import re
 from collections.abc import Callable
 from contextlib import nullcontext
+from threading import TIMEOUT_MAX
 from types import MappingProxyType
 from typing import Any, TypeAlias
 from urllib.parse import quote
@@ -66,6 +67,9 @@ def _request(
     parse_int: Callable[[str], Any] = int,
     is_embedded_error: Callable[[dict[str, Any]], bool] | None = None,
 ) -> tuple[dict[str, Any], int]:
+    if http_client is None and timeout > TIMEOUT_MAX:
+        raise CamlockError(ErrorCode.INVALID_REQUEST)
+
     headers = {"Accept": "application/json", "Accept-Encoding": "identity"}
     try:
         if api_key is not None:
