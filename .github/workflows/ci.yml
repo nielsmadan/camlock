@@ -52,7 +52,7 @@ jobs:
           version: '0.13.9'
           enable-cache: false
       - uses: extractions/setup-just@v4.0.0
-      - uses: ./.github/actions/setup-swift-tools
+      - uses: $/.github/actions/setup-swift-tools
       - run: swift --version
       - name: Sync the Python reference environment
         working-directory: python
