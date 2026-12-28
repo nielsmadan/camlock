@@ -1999,7 +1999,10 @@ def test_invalid_timeouts_fail_before_transport(timeout: float) -> None:
     _safe_error(caught.value, ErrorCode.INVALID_REQUEST)
 
 
-def test_socket_timeout_overflow_is_an_invalid_request(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("timeout", [2_147_484.0, 1e99])
+def test_socket_timeout_overflow_is_an_invalid_request(
+    monkeypatch: pytest.MonkeyPatch, timeout: float
+) -> None:
     def unexpected_lookup(*args: object, **kwargs: object) -> None:
         pytest.fail("Unexpected DNS lookup")
 
@@ -2007,7 +2010,7 @@ def test_socket_timeout_overflow_is_an_invalid_request(monkeypatch: pytest.Monke
     client = Client(_TASKS, environ={_ENV_NAME: _KEY})
 
     with pytest.raises(CamlockError) as caught:
-        client.complete(_ENV, "summary", _MESSAGES, timeout=1e99)
+        client.complete(_ENV, "summary", _MESSAGES, timeout=timeout)
     _safe_error(caught.value, ErrorCode.INVALID_REQUEST)
 
 
