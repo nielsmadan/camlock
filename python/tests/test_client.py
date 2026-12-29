@@ -1262,7 +1262,11 @@ def test_rerank_sends_request_and_sorts_results(case: dict[str, Any]) -> None:
     assert request.extensions["timeout"] == {
         name: 30.0 for name in ("connect", "read", "write", "pool")
     }
-    sent = {"model": _PINNED, "query": _RERANK_QUERY, "documents": _RERANK_DOCUMENTS}
+    sent: dict[str, Any] = {
+        "model": _PINNED,
+        "query": _RERANK_QUERY,
+        "documents": _RERANK_DOCUMENTS,
+    }
     if "top_n" in arguments:
         sent["top_n"] = min(arguments["top_n"], len(_RERANK_DOCUMENTS))
     assert json.loads(request.content) == sent
@@ -2489,7 +2493,10 @@ def test_batch_methods_reject_invalid_timeouts_before_transport(
 
 
 def _mixed_page_case() -> dict[str, Any]:
-    return next(item for item in _CASES["batch_results_responses"] if item["name"] == "mixed_page")
+    return cast(
+        dict[str, Any],
+        next(item for item in _CASES["batch_results_responses"] if item["name"] == "mixed_page"),
+    )
 
 
 def test_batch_results_reads_a_mixed_page_with_isolated_item_errors() -> None:
